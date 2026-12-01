@@ -1,0 +1,1413 @@
+//! The six main screens.
+
+use crate::app::{App, View, ago};
+use crate::model::{self, AbsenceKind, Id, Kind, now_s};
+use crate::store::Theme;
+use crate::theme::{self, Pal, pal};
+use crate::timefmt;
+use crate::widgets::{self as w, Icon};
+use chrono::{Datelike, Duration, NaiveDate};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Range {
+    ThisWeek,
+    LastWeek,
+    ThisMonth,
+    LastMonth,
+    ThisYear,
+    All,
+}
+
+impl Range {
+    fn dates(self, monday: bool) -> (NaiveDate, NaiveDate) {
+        let t = model::today();
+        let ws = model::week_start(t, monday);
+        let ms = model::month_start(t);
+        match self {
+            Range::ThisWeek => (ws, ws + Duration::days(7)),
+            Range::LastWeek => (ws - Duration::days(7), ws),
+            Range::ThisMonth => (ms, model::add_months(ms, 1)),
+            Range::LastMonth => (model::add_months(ms, -1), ms),
+            Range::ThisYear => (NaiveDate::from_ymd_opt(t.year(), 1, 1).unwrap(), NaiveDate::from_ymd_opt(t.year() + 1, 1, 1).unwrap()),
+            Range::All => (NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(), t + Duration::days(1)),
+        }
+    }
+}
+
+fn header(ui: &mut Ui, title: &str, sub: &str) {
+    let p = pal(ui.ctx());
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(RichText::new(title).font(theme::fb(22.0)).color(p.text));
+        if !sub.is_empty() {
+            ui.label(RichText::new(sub).color(p.muted));
+        }
+    });
+}
+
+fn nav(app: &mut App, ui: &mut Ui, is_current: bool) {
+    if !is_current && w::button(ui, w::Kind::Subtle, None, "Today").on_hover_text("T").clicked() {
+        app.go_today();
+    }
+    if w::icon_button(ui, Icon::Right, "Next (→)").clicked() {
+        app.step(1);
+    }
+    if w::icon_button(ui, Icon::Left, "Previous (←)").clicked() {
+        app.step(-1);
+    }
+}
+
+fn pcolor(app: &App, id: &Option<Id>, p: &Pal) -> Color32 {
+    app.data.project(id).map(|x| theme::project_color(x.color)).unwrap_or(p.faint)
+}
+
+impl App {
+    // =====================================================================
+    // Day
+    // =====================================================================
+    pub fn view_day(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        let day = self.day;
+        let now = now_s();
+        let (a, b) = model::day_range(day);
+        let today = model::today();
+        let title = match (day - today).num_days() {
+            0 => "Today".to_owned(),
+            -1 => "Yesterday".to_owned(),
+            1 => "Tomorrow".to_owned(),
+            _ => day.format("%A").to_string(),
+        };
+        ui.horizontal(|ui| {
+            header(ui, &title, &day.format("%A, %-d %B %Y").to_string());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(ui, w::Kind::Subtle, Some(Icon::Plus), "Add entry").on_hover_text("Ctrl+N").clicked() {
+                    self.open_new_entry(day, None, None);
+                }
+                ui.add_space(8.0);
+                nav(self, ui, day == today);
+            });
+        });
+        ui.add_space(18.0);
+
+        // Figures.
+        let st = self.data.stats(a, b, now);
+        let target = self.data.target_secs(day);
+        let absence = self.data.absence_on(day).cloned();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 40.0;
+            w::stat(ui, "Worked", &timefmt::hm(st.work), None);
+            w::stat(ui, "Breaks", &timefmt::hm(st.brk), None);
+            let tgt = match &absence {
+                Some(a) => format!("{} · {}", timefmt::hm(target), a.kind.label()),
+                None => timefmt::hm(target),
+            };
+            w::stat(ui, "Target", &tgt, None);
+            let bal = st.work - target;
+            w::stat(ui, "Balance", &timefmt::signed_hm(bal), Some(if bal >= 0 { p.good } else { p.muted }));
+            if st.open + st.paid > 0.0 {
+                w::stat(ui, "Earned", &self.money(st.open + st.paid), None);
+            }
+        });
+        ui.add_space(18.0);
+
+        // Entries of the day, including those crossing midnight.
+        let mut entries: Vec<model::Entry> =
+            self.data.live_entries().filter(|e| e.secs_in(a, b, now) > 0 || (e.end.is_none() && e.start < b && e.start >= a)).cloned().collect();
+        entries.sort_by_key(|e| e.start);
+
+        self.timeline(ui, &entries, a, b, now);
+        ui.add_space(18.0);
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if entries.is_empty() {
+                ui.add_space(30.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new("Nothing tracked yet").font(theme::fm(15.0)).color(p.muted));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let wdt = 250.0;
+                        ui.add_space((ui.available_width() - wdt) / 2.0);
+                        w::muted(ui, "Press");
+                        w::kbd(ui, "Space");
+                        w::muted(ui, "to start, or");
+                        w::kbd(ui, "Ctrl N");
+                        w::muted(ui, "to add time.");
+                    });
+                });
+                return;
+            }
+            let mut prev_end: Option<i64> = None;
+            for e in &entries {
+                if let Some(pe) = prev_end {
+                    let gap = e.start - pe;
+                    if gap >= 5 * 60 {
+                        self.gap_row(ui, pe, e.start);
+                    }
+                }
+                self.entry_row(ui, e, now);
+                prev_end = Some(prev_end.map_or(e.end_or(now), |x: i64| x.max(e.end_or(now))));
+            }
+            ui.add_space(30.0);
+        });
+    }
+
+    fn timeline(&mut self, ui: &mut Ui, entries: &[model::Entry], a: i64, b: i64, now: i64) {
+        let p = pal(ui.ctx());
+        // Zoom to the interesting part of the day: at least 8:00–18:00.
+        let mut h0 = 8.0f32;
+        let mut h1 = 18.0f32;
+        for e in entries {
+            let s = (e.start.max(a) - a) as f32 / 3600.0;
+            let en = (e.end_or(now).min(b) - a) as f32 / 3600.0;
+            h0 = h0.min(s.floor());
+            h1 = h1.max(en.ceil());
+        }
+        if (a..b).contains(&now) {
+            h1 = h1.max(((now - a) as f32 / 3600.0).ceil());
+        }
+        let (h0, h1) = (h0.max(0.0), h1.min(24.0).max(h0 + 1.0));
+        let width = ui.available_width();
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
+        let bar = Rect::from_min_size(rect.min, vec2(width, 40.0));
+        let x_of = |ts: i64| -> f32 {
+            let h = (ts - a) as f32 / 3600.0;
+            bar.left() + (h - h0) / (h1 - h0) * bar.width()
+        };
+        let pt = ui.painter();
+        pt.rect(bar, CornerRadius::same(8), p.surface, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+        // Hour ticks.
+        let step = if h1 - h0 > 14.0 { 2 } else { 1 };
+        let mut h = h0.ceil() as i32;
+        while (h as f32) <= h1 {
+            let x = bar.left() + (h as f32 - h0) / (h1 - h0) * bar.width();
+            if h as f32 > h0 && (h as f32) < h1 {
+                pt.vline(x, bar.y_range().shrink(10.0), Stroke::new(1.0, p.line));
+            }
+            if h % step == 0 {
+                let label = if self.settings.clock_24h {
+                    format!("{h:02}")
+                } else {
+                    let hh = if h % 12 == 0 { 12 } else { h % 12 };
+                    format!("{hh}{}", if h < 12 || h == 24 { "a" } else { "p" })
+                };
+                pt.text(pos2(x, bar.bottom() + 12.0), Align2::CENTER_CENTER, label, theme::mono(10.5), p.faint);
+            }
+            h += 1;
+        }
+        // Blocks.
+        let mut hovered: Option<&model::Entry> = None;
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        for e in entries {
+            let x0 = x_of(e.start.max(a)).max(bar.left() + 2.0);
+            let x1 = x_of(e.end_or(now).min(b)).min(bar.right() - 2.0);
+            if x1 <= x0 {
+                continue;
+            }
+            let r = Rect::from_x_y_ranges(x0..=x1.max(x0 + 2.0), bar.y_range().shrink(6.0));
+            let c = match e.kind {
+                Kind::Work => pcolor(self, &e.project, &p),
+                Kind::Break => p.brk,
+            };
+            let hov = pointer.map(|q| r.contains(q)).unwrap_or(false);
+            if hov {
+                hovered = Some(e);
+            }
+            let fill = if e.kind == Kind::Break { theme::tint(c, p.surface, 0.35) } else if hov { c } else { theme::tint(c, p.surface, 0.85) };
+            pt.rect_filled(r, CornerRadius::same(4), fill);
+            if e.end.is_none() {
+                pt.rect_filled(Rect::from_x_y_ranges(r.right() - 2.0..=r.right(), r.y_range()), 0.0, p.rec);
+            }
+        }
+        if (a..b).contains(&now) {
+            let x = x_of(now);
+            if x > bar.left() && x < bar.right() {
+                pt.vline(x, bar.y_range().expand(3.0), Stroke::new(1.5, p.rec));
+            }
+        }
+        if let Some(e) = hovered {
+            let name = match e.kind {
+                Kind::Break => "Break".to_owned(),
+                Kind::Work => self.data.project(&e.project).map(|x| x.name.clone()).unwrap_or_else(|| "No project".into()),
+            };
+            let txt = format!(
+                "{name}\n{} – {} · {}{}",
+                self.fmt_time(model::to_local(e.start).time()),
+                e.end.map(|x| self.fmt_time(model::to_local(x).time())).unwrap_or_else(|| "now".into()),
+                timefmt::human(e.secs(now)),
+                if e.note.is_empty() { String::new() } else { format!("\n{}", e.note) }
+            );
+            let id = e.id.clone();
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(txt);
+            if resp.clicked() {
+                self.open_edit_entry(&id);
+            }
+        }
+    }
+
+    fn gap_row(&mut self, ui: &mut Ui, from: i64, to: i64) {
+        let p = pal(ui.ctx());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+        let hov = resp.hovered();
+        let y = r.center().y;
+        let dash = Stroke::new(1.0, if hov { p.line_strong } else { p.line });
+        let label = format!("{} untracked", timefmt::human(to - from));
+        let txt = if hov { format!("{label} · click to fill") } else { label };
+        let g = ui.painter().layout_no_wrap(txt, theme::f(12.0), if hov { p.text } else { p.faint });
+        let gx = r.left() + 128.0;
+        ui.painter().add(egui::Shape::dashed_line(&[pos2(r.left() + 16.0, y), pos2(gx - 10.0, y)], dash, 3.0, 3.0));
+        ui.painter().galley(pos2(gx, y - g.size().y / 2.0), g.clone(), p.faint);
+        ui.painter().add(egui::Shape::dashed_line(&[pos2(gx + g.size().x + 10.0, y), pos2(r.right() - 16.0, y)], dash, 3.0, 3.0));
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.open_new_entry(self.day, Some(from), Some(to));
+        }
+    }
+
+    fn entry_row(&mut self, ui: &mut Ui, e: &model::Entry, now: i64) {
+        let p = pal(ui.ctx());
+        let h = 48.0;
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        let hov = ui.rect_contains_pointer(r);
+        if hov {
+            ui.painter().rect_filled(r, CornerRadius::same(8), p.surface);
+        }
+        let pt = ui.painter().clone();
+        let y = r.center().y;
+        let running = e.end.is_none();
+        let s = self.fmt_time(model::to_local(e.start).time());
+        let en = e.end.map(|x| self.fmt_time(model::to_local(x).time())).unwrap_or_else(|| "now".into());
+        // Time range
+        pt.text(pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, format!("{s} – {en}"), theme::mono(13.0), p.muted);
+        // Duration
+        let dur_x = r.left() + if self.settings.clock_24h { 150.0 } else { 196.0 };
+        pt.text(
+            pos2(dur_x + 56.0, y),
+            Align2::RIGHT_CENTER,
+            timefmt::hm(e.secs(now)),
+            theme::mono(14.0),
+            if running { p.rec } else { p.text },
+        );
+        // Project / kind
+        let x = dur_x + 84.0;
+        let (c, name) = match e.kind {
+            Kind::Break => (p.brk, "Break".to_owned()),
+            Kind::Work => match self.data.project(&e.project) {
+                Some(pr) => (theme::project_color(pr.color), pr.name.clone()),
+                None => (p.faint, "No project".to_owned()),
+            },
+        };
+        pt.rect_filled(Rect::from_center_size(pos2(x + 4.0, y), vec2(3.0, 22.0)), CornerRadius::same(2), c);
+        let name_g = pt.layout_no_wrap(name, theme::fm(13.5), if e.project.is_some() || e.kind == Kind::Break { p.text } else { p.muted });
+        let name_w = name_g.size().x;
+        pt.galley(pos2(x + 16.0, y - name_g.size().y / 2.0), name_g, p.text);
+        if !e.note.is_empty() {
+            let max_w = (r.right() - 150.0) - (x + 28.0 + name_w);
+            if max_w > 40.0 {
+                let mut job = egui::text::LayoutJob::simple_singleline(e.note.clone(), theme::f(13.0), p.muted);
+                job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+                let g = pt.layout_job(job);
+                pt.galley(pos2(x + 28.0 + name_w, y - g.size().y / 2.0), g, p.muted);
+            }
+        }
+        // Right-side actions.
+        let billable = e.kind == Kind::Work && self.data.project(&e.project).map(|x| x.rate > 0.0).unwrap_or(false);
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_max(pos2(r.right() - 150.0, r.top()), pos2(r.right() - 8.0, r.bottom())))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        let mut clicked_action = false;
+        if hov {
+            if w::icon_button(&mut child, Icon::Trash, "Delete").clicked() {
+                self.delete_entry(&e.id);
+                clicked_action = true;
+            }
+            if w::icon_button(&mut child, Icon::Edit, "Edit").clicked() {
+                self.open_edit_entry(&e.id);
+                clicked_action = true;
+            }
+        }
+        if billable {
+            let (cr, cresp) = child.allocate_exact_size(vec2(54.0, 22.0), Sense::click());
+            let cresp = cresp.on_hover_text(if e.paid { "Paid · click to mark open" } else { "Open · click to mark paid" });
+            let (txt, col) = if e.paid { ("paid", p.good) } else { ("open", p.faint) };
+            child.painter().rect_stroke(cr, CornerRadius::same(11), Stroke::new(1.0, col.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+            child.painter().text(cr.center(), Align2::CENTER_CENTER, txt, theme::fm(11.5), col);
+            if cresp.clicked() {
+                if let Some(x) = self.data.entry_mut(&e.id) {
+                    x.paid = !x.paid;
+                    x.updated = model::now_ms();
+                }
+                self.touch();
+                clicked_action = true;
+            }
+        }
+        if resp.double_clicked() && !clicked_action {
+            self.open_edit_entry(&e.id);
+        }
+        let _ = resp.on_hover_cursor(egui::CursorIcon::Default);
+    }
+
+    // =====================================================================
+    // Week (timesheet)
+    // =====================================================================
+    pub fn view_week(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        let ws = self.week;
+        let now = now_s();
+        let days: Vec<NaiveDate> = (0..7).map(|i| ws + Duration::days(i)).collect();
+        let cur = model::week_start(model::today(), self.data.prefs.week_starts_monday) == ws;
+        ui.horizontal(|ui| {
+            header(
+                ui,
+                &format!("Week {}", ws.iso_week().week()),
+                &format!("{} – {}", ws.format("%-d %b"), days[6].format("%-d %b %Y")),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| nav(self, ui, cur));
+        });
+        ui.add_space(18.0);
+
+        // Matrix project x day.
+        let mut cells: HashMap<(Option<Id>, usize), i64> = HashMap::new();
+        let mut day_work = [0i64; 7];
+        let mut day_target = [0i64; 7];
+        for (i, d) in days.iter().enumerate() {
+            let (a, b) = model::day_range(*d);
+            let st = self.data.stats(a, b, now);
+            day_work[i] = st.work;
+            day_target[i] = self.data.target_secs(*d);
+            for (k, v) in st.by_project {
+                *cells.entry((k, i)).or_default() += v;
+            }
+        }
+        let mut rows: Vec<Option<Id>> = cells.keys().map(|k| k.0.clone()).collect();
+        rows.sort_by_key(|id| self.data.project(id).map(|x| x.name.to_lowercase()).unwrap_or_else(|| "~".into()));
+        rows.dedup();
+
+        let total: i64 = day_work.iter().sum();
+        let tgt: i64 = day_target.iter().sum();
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 40.0;
+            w::stat(ui, "Worked", &timefmt::hm(total), None);
+            w::stat(ui, "Target", &timefmt::hm(tgt), None);
+            let bal = total - tgt;
+            w::stat(ui, "Balance", &timefmt::signed_hm(bal), Some(if bal >= 0 { p.good } else { p.muted }));
+            let (a, _) = model::day_range(days[0]);
+            let (_, b) = model::day_range(days[6]);
+            let st = self.data.stats(a, b, now);
+            if st.open + st.paid > 0.0 {
+                w::stat(ui, "Earned", &self.money(st.open + st.paid), None);
+            }
+        });
+        ui.add_space(20.0);
+
+        // Bars
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 130.0), Sense::hover());
+        let label_w = 180.0;
+        let col_w = (width - label_w - 90.0) / 7.0;
+        let max = day_work.iter().chain(day_target.iter()).copied().max().unwrap_or(1).max(3600) as f32 * 1.1;
+        let bottom = rect.bottom() - 4.0;
+        let hgt = rect.height() - 10.0;
+        for (i, d) in days.iter().enumerate() {
+            let cx = rect.left() + label_w + col_w * (i as f32 + 0.5);
+            let bw = (col_w * 0.42).min(34.0);
+            let mut y = bottom;
+            for row in &rows {
+                if let Some(v) = cells.get(&(row.clone(), i)) {
+                    let hh = *v as f32 / max * hgt;
+                    let r = Rect::from_min_max(pos2(cx - bw / 2.0, y - hh), pos2(cx + bw / 2.0, y));
+                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 0.5)), CornerRadius::same(2), pcolor(self, row, &p));
+                    y -= hh;
+                }
+            }
+            if day_target[i] > 0 {
+                let ty = bottom - day_target[i] as f32 / max * hgt;
+                ui.painter().add(egui::Shape::dashed_line(
+                    &[pos2(cx - bw / 2.0 - 6.0, ty), pos2(cx + bw / 2.0 + 6.0, ty)],
+                    Stroke::new(1.0, p.muted),
+                    3.0,
+                    2.0,
+                ));
+            }
+            let _ = d;
+        }
+        ui.painter().hline(rect.left() + label_w..=rect.right() - 90.0, bottom + 0.5, Stroke::new(1.0, p.line));
+        ui.add_space(8.0);
+
+        // Grid
+        let row_h = 38.0;
+        let row_ui = |ui: &mut Ui, cells_txt: [(String, Color32, bool); 8], label: &dyn Fn(&mut Ui), strong: bool, clickable_days: bool| -> Option<usize> {
+            let (r, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
+            let mut clicked = None;
+            if ui.rect_contains_pointer(r) && clickable_days {
+                ui.painter().rect_filled(r, CornerRadius::same(6), p.surface);
+            }
+            let mut lui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_size(r.min + vec2(8.0, 0.0), vec2(label_w - 8.0, row_h)))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            label(&mut lui);
+            for (i, (t, c, today)) in cells_txt.iter().enumerate() {
+                let cx = if i < 7 { r.left() + label_w + col_w * (i as f32 + 0.5) } else { r.right() - 45.0 };
+                let cr = Rect::from_center_size(pos2(cx, r.center().y), vec2(col_w.min(90.0), row_h));
+                if *today {
+                    ui.painter().rect_filled(cr.shrink2(vec2(6.0, 4.0)), CornerRadius::same(6), p.raised);
+                }
+                ui.painter().text(cr.center(), Align2::CENTER_CENTER, t, if strong { theme::mono(13.5) } else { theme::mono(13.0) }, *c);
+                if i < 7 && clickable_days {
+                    let resp = ui.interact(cr, ui.scope_id().with(("cell", r.top() as i32, i)), Sense::click());
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        clicked = Some(i);
+                    }
+                }
+            }
+            clicked
+        };
+
+        let today = model::today();
+        // Header row
+        let mut hdr: [(String, Color32, bool); 8] = Default::default();
+        for (i, d) in days.iter().enumerate() {
+            let c = if *d == today { p.text } else { p.muted };
+            hdr[i] = (d.format("%a %-d").to_string(), c, false);
+        }
+        hdr[7] = ("Total".into(), p.muted, false);
+        let go = row_ui(ui, hdr, &|ui: &mut Ui| {
+            w::section_title(ui, "Project");
+        }, false, true);
+        if let Some(i) = go {
+            self.day = days[i];
+            self.view = View::Day;
+        }
+        w::hline(ui);
+
+        let mut goto = None;
+        for row in &rows {
+            let mut cells_txt: [(String, Color32, bool); 8] = Default::default();
+            let mut tot = 0;
+            for i in 0..7 {
+                let v = cells.get(&(row.clone(), i)).copied().unwrap_or(0);
+                tot += v;
+                cells_txt[i] = if v > 0 { (timefmt::hm(v), p.text, days[i] == today) } else { ("·".into(), p.faint, days[i] == today) };
+            }
+            cells_txt[7] = (timefmt::hm(tot), p.text, false);
+            let (name, color) = match self.data.project(row) {
+                Some(x) => (x.name.clone(), Some(theme::project_color(x.color))),
+                None => ("No project".to_owned(), None),
+            };
+            let g = row_ui(ui, cells_txt, &|ui: &mut Ui| {
+                w::project_label(ui, color, &name, false);
+            }, false, true);
+            if let Some(i) = g {
+                goto = Some(days[i]);
+            }
+        }
+        if rows.is_empty() {
+            ui.add_space(8.0);
+            w::muted(ui, "No time tracked this week.");
+            ui.add_space(8.0);
+        }
+        w::hline(ui);
+        let mut tot_cells: [(String, Color32, bool); 8] = Default::default();
+        let mut bal_cells: [(String, Color32, bool); 8] = Default::default();
+        for i in 0..7 {
+            tot_cells[i] = if day_work[i] == 0 && days[i] > today { ("·".into(), p.faint, false) } else { (timefmt::hm(day_work[i]), p.text, false) };
+            let past = days[i] <= today;
+            let bal = day_work[i] - day_target[i];
+            bal_cells[i] = if day_target[i] == 0 && day_work[i] == 0 {
+                ("·".into(), p.faint, false)
+            } else if past {
+                (timefmt::signed_hm(bal), if bal >= 0 { p.good } else { p.muted }, false)
+            } else {
+                (timefmt::hm(day_target[i]), p.faint, false)
+            };
+        }
+        tot_cells[7] = (timefmt::hm(total), p.text, false);
+        bal_cells[7] = (timefmt::signed_hm(total - tgt), if total >= tgt { p.good } else { p.muted }, false);
+        row_ui(ui, tot_cells, &|ui: &mut Ui| {
+            ui.label(RichText::new("Total").font(theme::fm(13.5)));
+        }, true, false);
+        row_ui(ui, bal_cells, &|ui: &mut Ui| {
+            w::muted(ui, "Balance");
+        }, false, false);
+        if let Some(d) = goto {
+            self.day = d;
+            self.view = View::Day;
+        }
+    }
+
+    // =====================================================================
+    // Projects
+    // =====================================================================
+    pub fn view_projects(&mut self, ui: &mut Ui) {
+        if let Some(id) = self.proj_open.clone() {
+            if self.data.project(&Some(id.clone())).is_some() {
+                self.project_detail(ui, &id);
+                return;
+            }
+            self.proj_open = None;
+        }
+        let p = pal(ui.ctx());
+        let now = now_s();
+        ui.horizontal(|ui| {
+            header(ui, "Projects", "");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(ui, w::Kind::Primary, Some(Icon::Plus), "New project").clicked() {
+                    self.open_project_editor(None);
+                }
+                ui.add_space(8.0);
+                let mut sa = self.show_archived;
+                if w::switch(ui, &mut sa).changed() {
+                    self.show_archived = sa;
+                }
+                w::muted(ui, "Show archived");
+            });
+        });
+        ui.add_space(16.0);
+
+        let ms = model::month_start(model::today());
+        let (m0, _) = model::day_range(ms);
+        let mut totals: HashMap<Option<Id>, (i64, i64, f64, f64)> = HashMap::new();
+        for e in self.data.live_entries().filter(|e| e.kind == Kind::Work) {
+            let t = totals.entry(e.project.clone()).or_default();
+            let s = e.secs(now);
+            t.0 += s;
+            t.1 += e.secs_in(m0, i64::MAX, now);
+            let rate = self.data.project(&e.project).map(|x| x.rate).unwrap_or(0.0);
+            let amt = s as f64 / 3600.0 * rate;
+            if e.paid {
+                t.3 += amt
+            } else {
+                t.2 += amt
+            }
+        }
+        let mut list: Vec<model::Project> =
+            self.data.live_projects().filter(|x| self.show_archived || !x.archived).cloned().collect();
+        list.sort_by(|a, b| a.archived.cmp(&b.archived).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+
+        if list.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No projects yet").font(theme::fm(15.0)).color(p.muted));
+                w::muted(ui, "Create one here, or type a new name in the project picker above.");
+            });
+            return;
+        }
+
+        // Column header
+        let width = ui.available_width();
+        let cols = [width - 470.0, 90.0, 90.0, 140.0, 140.0];
+        let col_x = |i: usize| -> f32 { cols[..i].iter().sum::<f32>() };
+        let (hr, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+        for (i, t) in ["PROJECT", "MONTH", "TOTAL", "OPEN", "PAID"].iter().enumerate() {
+            let x = hr.left() + col_x(i) + if i == 0 { 16.0 } else { cols[i] - 12.0 };
+            ui.painter().text(
+                pos2(x, hr.center().y),
+                if i == 0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER },
+                *t,
+                theme::fm(11.0),
+                p.faint,
+            );
+        }
+        w::hline(ui);
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for pr in &list {
+                let t = totals.get(&Some(pr.id.clone())).copied().unwrap_or_default();
+                let (r, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+                let hov = resp.hovered();
+                if hov {
+                    ui.painter().rect_filled(r, CornerRadius::same(8), p.surface);
+                }
+                let c = theme::project_color(pr.color);
+                let y = r.center().y;
+                ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 20.0, y), vec2(10.0, 10.0)), CornerRadius::same(3), c);
+                let name_c = if pr.archived { p.muted } else { p.text };
+                let sub = match (pr.client.is_empty(), pr.rate > 0.0) {
+                    (true, false) => String::new(),
+                    (true, true) => format!("{}/h", self.money(pr.rate)),
+                    (false, false) => pr.client.clone(),
+                    (false, true) => format!("{} · {}/h", pr.client, self.money(pr.rate)),
+                };
+                let sub = if pr.archived { format!("{sub}{}archived", if sub.is_empty() { "" } else { " · " }) } else { sub };
+                if sub.is_empty() {
+                    ui.painter().text(pos2(r.left() + 38.0, y), Align2::LEFT_CENTER, &pr.name, theme::fm(14.0), name_c);
+                } else {
+                    ui.painter().text(pos2(r.left() + 38.0, y - 9.0), Align2::LEFT_CENTER, &pr.name, theme::fm(14.0), name_c);
+                    ui.painter().text(pos2(r.left() + 38.0, y + 10.0), Align2::LEFT_CENTER, sub, theme::f(12.0), p.muted);
+                }
+                let vals = [
+                    (timefmt::hm(t.1), p.text),
+                    (timefmt::hm(t.0), p.text),
+                    (if pr.rate > 0.0 { self.money(t.2) } else { "—".into() }, if t.2 > 0.0 { p.warn } else { p.faint }),
+                    (if pr.rate > 0.0 { self.money(t.3) } else { "—".into() }, if t.3 > 0.0 { p.good } else { p.faint }),
+                ];
+                for (i, (v, col)) in vals.into_iter().enumerate() {
+                    let x = r.left() + col_x(i + 1) + cols[i + 1] - 12.0;
+                    ui.painter().text(pos2(x, y), Align2::RIGHT_CENTER, v, theme::mono(13.0), col);
+                }
+                if hov {
+                    let mut child = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(Rect::from_min_max(pos2(r.left() + cols[0] - 80.0, r.top()), pos2(r.left() + cols[0], r.bottom())))
+                            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+                    );
+                    if w::icon_button(&mut child, Icon::Edit, "Edit project").clicked() {
+                        self.open_project_editor(Some(&pr.id));
+                        continue;
+                    }
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.proj_open = Some(pr.id.clone());
+                }
+            }
+        });
+    }
+
+    fn project_detail(&mut self, ui: &mut Ui, id: &str) {
+        let p = pal(ui.ctx());
+        let now = now_s();
+        let pr = self.data.project(&Some(id.to_owned())).cloned().unwrap();
+        ui.horizontal(|ui| {
+            if w::icon_button(ui, Icon::Left, "Back to projects").clicked() {
+                self.proj_open = None;
+            }
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(4), theme::project_color(pr.color));
+            header(ui, &pr.name, &pr.client);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(ui, w::Kind::Subtle, Some(Icon::Edit), "Edit").clicked() {
+                    self.open_project_editor(Some(id));
+                }
+            });
+        });
+        ui.add_space(18.0);
+
+        let mut entries: Vec<model::Entry> =
+            self.data.live_entries().filter(|e| e.kind == Kind::Work && e.project.as_deref() == Some(id)).cloned().collect();
+        entries.sort_by_key(|e| std::cmp::Reverse(e.start));
+        let (mut total, mut open, mut paid) = (0i64, 0.0, 0.0);
+        for e in &entries {
+            let s = e.secs(now);
+            total += s;
+            let amt = s as f64 / 3600.0 * pr.rate;
+            if e.paid {
+                paid += amt
+            } else {
+                open += amt
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 40.0;
+            w::stat(ui, "Tracked", &timefmt::hm(total), None);
+            if pr.rate > 0.0 {
+                w::stat(ui, "Rate", &format!("{}/h", self.money(pr.rate)), None);
+                w::stat(ui, "Open", &self.money(open), Some(if open > 0.0 { p.warn } else { p.text }));
+                w::stat(ui, "Paid", &self.money(paid), Some(p.good));
+                w::stat(ui, "Total", &self.money(open + paid), None);
+            }
+        });
+        ui.add_space(18.0);
+        if entries.is_empty() {
+            w::muted(ui, "No time tracked on this project yet.");
+            return;
+        }
+
+        // Group by month.
+        let mut groups: Vec<(NaiveDate, Vec<model::Entry>)> = Vec::new();
+        for e in entries {
+            let m = model::month_start(model::to_local(e.start).date_naive());
+            match groups.last_mut() {
+                Some((gm, v)) if *gm == m => v.push(e),
+                _ => groups.push((m, vec![e])),
+            }
+        }
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (m, list) in groups {
+                let secs: i64 = list.iter().map(|e| e.secs(now)).sum();
+                let open_amt: f64 = list.iter().filter(|e| !e.paid).map(|e| e.secs(now) as f64 / 3600.0 * pr.rate).sum();
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(m.format("%B %Y").to_string()).font(theme::fm(15.0)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if pr.rate > 0.0 && open_amt > 0.0 && w::button(ui, w::Kind::Subtle, Some(Icon::Check), "Mark month paid").clicked() {
+                            for e in &list {
+                                if let Some(x) = self.data.entry_mut(&e.id) {
+                                    x.paid = true;
+                                    x.updated = model::now_ms();
+                                }
+                            }
+                            self.touch();
+                        }
+                        ui.add_space(8.0);
+                        ui.label(RichText::new(timefmt::hm(secs)).font(theme::mono(13.0)).color(p.muted));
+                        if pr.rate > 0.0 {
+                            ui.add_space(12.0);
+                            ui.label(RichText::new(self.money(secs as f64 / 3600.0 * pr.rate)).font(theme::mono(13.0)).color(p.muted));
+                        }
+                    });
+                });
+                w::hline(ui);
+                for e in &list {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(r, CornerRadius::same(6), p.surface);
+                    }
+                    let y = r.center().y;
+                    let s = model::to_local(e.start);
+                    ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, s.format("%a %-d").to_string(), theme::f(13.0), p.muted);
+                    let range = format!(
+                        "{} – {}",
+                        self.fmt_time(s.time()),
+                        e.end.map(|x| self.fmt_time(model::to_local(x).time())).unwrap_or_else(|| "now".into())
+                    );
+                    ui.painter().text(pos2(r.left() + 80.0, y), Align2::LEFT_CENTER, range, theme::mono(12.5), p.muted);
+                    let note_x = r.left() + if self.settings.clock_24h { 220.0 } else { 270.0 };
+                    let mut job = egui::text::LayoutJob::simple_singleline(e.note.clone(), theme::f(13.0), p.text);
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((r.right() - 260.0 - note_x).max(10.0));
+                    let g = ui.painter().layout_job(job);
+                    ui.painter().galley(pos2(note_x, y - g.size().y / 2.0), g, p.text);
+                    let rx = r.right() - 12.0;
+                    if pr.rate > 0.0 {
+                        let cr = Rect::from_center_size(pos2(rx - 27.0, y), vec2(54.0, 22.0));
+                        let cresp = ui.interact(cr, ui.scope_id().with(("paid", &e.id)), Sense::click());
+                        let (txt, col) = if e.paid { ("paid", p.good) } else { ("open", p.faint) };
+                        ui.painter().rect_stroke(cr, CornerRadius::same(11), Stroke::new(1.0, col.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                        ui.painter().text(cr.center(), Align2::CENTER_CENTER, txt, theme::fm(11.5), col);
+                        if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            if let Some(x) = self.data.entry_mut(&e.id) {
+                                x.paid = !x.paid;
+                                x.updated = model::now_ms();
+                            }
+                            self.touch();
+                        }
+                        ui.painter().text(
+                            pos2(rx - 70.0, y),
+                            Align2::RIGHT_CENTER,
+                            self.money(e.secs(now) as f64 / 3600.0 * pr.rate),
+                            theme::mono(13.0),
+                            p.muted,
+                        );
+                    }
+                    ui.painter().text(
+                        pos2(rx - if pr.rate > 0.0 { 170.0 } else { 0.0 }, y),
+                        Align2::RIGHT_CENTER,
+                        timefmt::hm(e.secs(now)),
+                        theme::mono(13.5),
+                        p.text,
+                    );
+                    if resp.double_clicked() {
+                        self.open_edit_entry(&e.id);
+                    }
+                }
+                ui.add_space(12.0);
+            }
+        });
+    }
+
+    // =====================================================================
+    // Calendar / absences
+    // =====================================================================
+    pub fn view_calendar(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        let m = self.month;
+        let now = now_s();
+        let today = model::today();
+        ui.horizontal(|ui| {
+            let year = m.year();
+            let count = |k: AbsenceKind| -> f32 {
+                self.data
+                    .absences
+                    .iter()
+                    .filter(|a| !a.deleted && a.kind == k && a.date.year() == year)
+                    .map(|a| if a.half { 0.5 } else { 1.0 })
+                    .sum()
+            };
+            let used = self.data.leave_used(year);
+            let allow = self.data.prefs.vacation_days;
+            let leave = if allow > 0.0 {
+                format!("{} of {} leave days used · {} left", fmt_days(used), fmt_days(allow), fmt_days(allow - used))
+            } else {
+                format!("{} leave", fmt_days(used))
+            };
+            let sub = format!(
+                "{year}: {leave} · {} sick · {} holidays",
+                fmt_days(count(AbsenceKind::Sick)),
+                fmt_days(count(AbsenceKind::Holiday))
+            );
+            header(ui, &m.format("%B %Y").to_string(), &sub);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| nav(self, ui, model::month_start(today) == m));
+        });
+        ui.add_space(16.0);
+
+        let first = model::week_start(m, self.data.prefs.week_starts_monday);
+        let width = ui.available_width();
+        let cw = width / 7.0;
+        let (hr, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+        for i in 0..7 {
+            let d = first + Duration::days(i);
+            ui.painter().text(pos2(hr.left() + cw * i as f32 + 10.0, hr.center().y), Align2::LEFT_CENTER, d.format("%a").to_string(), theme::fm(11.5), p.faint);
+        }
+        let weeks = {
+            let next = model::add_months(m, 1);
+            ((next - first).num_days() as f32 / 7.0).ceil() as i64
+        };
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let ch = ((ui.available_height() - 6.0) / weeks as f32).clamp(64.0, 110.0);
+        let mut menu_for: Option<NaiveDate> = None;
+        for wk in 0..weeks {
+            let (rr, _) = ui.allocate_exact_size(vec2(width, ch), Sense::hover());
+            for i in 0..7 {
+                let d = first + Duration::days(wk * 7 + i);
+                let r = Rect::from_min_size(pos2(rr.left() + cw * i as f32, rr.top()), vec2(cw, ch)).shrink(3.0);
+                let in_month = d.month() == m.month();
+                let resp = ui.interact(r, ui.scope_id().with(("day", d)), Sense::click());
+                let hov = resp.hovered();
+                let absence = self.data.absence_on(d).cloned();
+                let (a, b) = model::day_range(d);
+                let st = self.data.stats(a, b, now);
+                let target = self.data.target_secs(d);
+                let fill = match &absence {
+                    Some(ab) => absence_color(ab.kind, &p).gamma_multiply(if ab.half { 0.10 } else { 0.18 }),
+                    None if hov => p.surface,
+                    None if in_month => p.panel,
+                    None => Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(r, CornerRadius::same(8), fill);
+                if d == today {
+                    ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+                } else if hov {
+                    ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, p.line_strong), egui::StrokeKind::Inside);
+                }
+                let num_c = if !in_month { p.faint } else if d.weekday().num_days_from_monday() >= 5 { p.muted } else { p.text };
+                ui.painter().text(r.left_top() + vec2(10.0, 9.0), Align2::LEFT_TOP, d.day().to_string(), theme::fm(13.0), num_c);
+                if let Some(ab) = &absence {
+                    let base = if ab.name.is_empty() { ab.kind.label().to_owned() } else { ab.name.clone() };
+                    let label = if ab.half { format!("½ {base}") } else { base };
+                    let mut job = egui::text::LayoutJob::simple_singleline(label, theme::fm(12.0), absence_color(ab.kind, &p));
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(r.width() - 18.0);
+                    let g = ui.painter().layout_job(job);
+                    ui.painter().galley(r.left_bottom() + vec2(10.0, -9.0 - g.size().y), g, p.text);
+                }
+                if in_month && (st.work > 0 || target > 0) {
+                    let txt = if st.work > 0 { timefmt::hm(st.work) } else { String::new() };
+                    let c = if st.work >= target && target > 0 { p.good } else { p.text };
+                    ui.painter().text(r.right_top() + vec2(-10.0, 9.0), Align2::RIGHT_TOP, txt, theme::mono(12.0), c);
+                    if target > 0 && d <= today {
+                        let bar = Rect::from_min_size(r.right_top() + vec2(-46.0, 28.0), vec2(36.0, 3.0));
+                        w::rounded_bar(ui, bar, st.work as f32 / target as f32, if st.work >= target { p.good } else { p.muted }, p.line);
+                    }
+                }
+                if resp.clicked() {
+                    menu_for = Some(d);
+                }
+                if resp.double_clicked() {
+                    self.day = d;
+                    self.view = View::Day;
+                }
+                // Context menu
+                let rid = resp.id;
+                egui::Popup::menu(&resp).id(rid.with("m")).open_memory(if menu_for == Some(d) { Some(egui::SetOpenCommand::Toggle) } else { None }).show(|ui| {
+                    ui.set_min_width(180.0);
+                    ui.label(RichText::new(d.format("%A %-d %B").to_string()).font(theme::fm(12.5)).color(p.muted));
+                    ui.separator();
+                    let set = |app: &mut App, v: Option<(AbsenceKind, bool)>| {
+                        app.data.set_absence(d, v);
+                        app.touch();
+                    };
+                    for (k, label) in [(AbsenceKind::Leave, "Leave"), (AbsenceKind::Sick, "Sick"), (AbsenceKind::Holiday, "Public holiday")] {
+                        if ui.button(label).clicked() {
+                            set(self, Some((k, false)));
+                            ui.close();
+                        }
+                    }
+                    if ui.button("Half-day leave").clicked() {
+                        set(self, Some((AbsenceKind::Leave, true)));
+                        ui.close();
+                    }
+                    if absence.is_some() && ui.button("Clear").clicked() {
+                        set(self, None);
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Open day").clicked() {
+                        self.day = d;
+                        self.view = View::Day;
+                        ui.close();
+                    }
+                });
+            }
+        }
+    }
+
+    // =====================================================================
+    // Reports
+    // =====================================================================
+    pub fn view_reports(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        let now = now_s();
+        let (d0, d1) = self.report_range.dates(self.data.prefs.week_starts_monday);
+        let (a, b) = (model::day_start(d0), model::day_start(d1));
+        ui.horizontal(|ui| {
+            let sub = if self.report_range == Range::All {
+                "All time".to_owned()
+            } else {
+                format!("{} – {}", d0.format("%-d %b %Y"), (d1 - Duration::days(1)).format("%-d %b %Y"))
+            };
+            header(ui, "Reports", &sub);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(ui, w::Kind::Subtle, None, "Export CSV").clicked() {
+                    let range = if self.report_range == Range::All { None } else { Some((a, b)) };
+                    self.export_csv(range, &format!("mrtimer-{}-{}.csv", d0, d1 - Duration::days(1)));
+                }
+                if w::button(ui, w::Kind::Subtle, None, "Print / PDF").on_hover_text("Opens a printable timesheet in your browser").clicked() {
+                    let title = if self.report_range == Range::All { "All time".to_owned() } else {
+                        format!("{} – {}", d0.format("%-d %b %Y"), (d1 - Duration::days(1)).format("%-d %b %Y"))
+                    };
+                    let html = crate::report::html(&self.data, a, b, &title, self.settings.clock_24h);
+                    let path = std::env::temp_dir().join(format!("mrtimer-timesheet-{}.html", d0));
+                    match std::fs::write(&path, html) {
+                        Ok(()) => {
+                            let _ = open::that_detached(&path);
+                        }
+                        Err(e) => self.notify_err(format!("Could not write report: {e}")),
+                    }
+                }
+            });
+        });
+        ui.add_space(14.0);
+        let mut r = self.report_range;
+        if w::segmented(
+            ui,
+            &mut r,
+            &[
+                (Range::ThisWeek, "This week"),
+                (Range::LastWeek, "Last week"),
+                (Range::ThisMonth, "This month"),
+                (Range::LastMonth, "Last month"),
+                (Range::ThisYear, "This year"),
+                (Range::All, "All time"),
+            ],
+        ) {
+            self.report_range = r;
+        }
+        ui.add_space(20.0);
+
+        let st = self.data.stats(a, b, now);
+        let mut tgt = 0i64;
+        let mut worked_days = 0;
+        let end = d1.min(model::today() + Duration::days(1));
+        if self.report_range != Range::All {
+            let mut d = d0;
+            while d < end {
+                tgt += self.data.target_secs(d);
+                let (x, y) = model::day_range(d);
+                if self.data.stats(x, y, now).work > 0 {
+                    worked_days += 1;
+                }
+                d += Duration::days(1);
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 40.0;
+            w::stat(ui, "Worked", &timefmt::hm(st.work), None);
+            if self.report_range != Range::All {
+                w::stat(ui, "Target to date", &timefmt::hm(tgt), None);
+                let bal = st.work - tgt;
+                w::stat(ui, "Balance", &timefmt::signed_hm(bal), Some(if bal >= 0 { p.good } else { p.muted }));
+                if worked_days > 0 {
+                    w::stat(ui, "Per worked day", &timefmt::hm(st.work / worked_days), None);
+                }
+            }
+            if st.open + st.paid > 0.0 {
+                w::stat(ui, "Open", &self.money(st.open), Some(p.warn));
+                w::stat(ui, "Paid", &self.money(st.paid), Some(p.good));
+            }
+        });
+        ui.add_space(24.0);
+        w::section_title(ui, "By project");
+        ui.add_space(8.0);
+        let mut rows: Vec<(Option<Id>, i64)> = st.by_project.into_iter().collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.1));
+        if rows.is_empty() {
+            w::muted(ui, "No time tracked in this period.");
+            return;
+        }
+        let max = rows[0].1.max(1) as f32;
+        let total = st.work.max(1) as f32;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (id, secs) in rows {
+                let width = ui.available_width();
+                let (r, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+                let (name, c) = match self.data.project(&id) {
+                    Some(x) => (x.name.clone(), theme::project_color(x.color)),
+                    None => ("No project".to_owned(), p.faint),
+                };
+                let y = r.center().y;
+                ui.painter().text(pos2(r.left(), y), Align2::LEFT_CENTER, &name, theme::f(13.5), p.text);
+                let bx = r.left() + 220.0;
+                let bw = width - 220.0 - 190.0;
+                let bar = Rect::from_min_size(pos2(bx, y - 5.0), vec2(bw, 10.0));
+                w::rounded_bar(ui, bar, secs as f32 / max, c, p.panel);
+                ui.painter().text(pos2(r.right() - 70.0, y), Align2::RIGHT_CENTER, timefmt::hm(secs), theme::mono(13.5), p.text);
+                ui.painter().text(
+                    pos2(r.right(), y),
+                    Align2::RIGHT_CENTER,
+                    format!("{:.0}%", secs as f32 / total * 100.0),
+                    theme::mono(12.5),
+                    p.muted,
+                );
+            }
+        });
+    }
+
+    pub fn export_csv(&mut self, range: Option<(i64, i64)>, name: &str) {
+        let Some(path) = rfd::FileDialog::new().set_file_name(name).add_filter("CSV", &["csv"]).save_file() else { return };
+        match crate::csvio::export(&self.data, &path, range) {
+            Ok(n) => self.notify(format!("Exported {n} entries")),
+            Err(e) => self.notify_err(format!("Export failed: {e}")),
+        }
+    }
+
+    pub fn import_csv(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() else { return };
+        match crate::csvio::import(&mut self.data, &path) {
+            Ok(r) => {
+                self.touch();
+                let mut msg = format!("Imported {} entries", r.added);
+                if r.new_projects > 0 {
+                    msg += &format!(", {} new projects", r.new_projects);
+                }
+                if r.skipped_dupes > 0 {
+                    msg += &format!(", {} duplicates skipped", r.skipped_dupes);
+                }
+                if r.bad_rows > 0 {
+                    msg += &format!(", {} rows unreadable", r.bad_rows);
+                }
+                self.notify(msg);
+            }
+            Err(e) => self.notify_err(format!("Import failed: {e}")),
+        }
+    }
+
+    // =====================================================================
+    // Settings
+    // =====================================================================
+    pub fn view_settings(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        header(ui, "Settings", "");
+        ui.add_space(14.0);
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(720.0);
+
+            // Appearance
+            settings_group(ui, "Appearance", |ui| {
+                setting_row(ui, "Theme", "", |ui| {
+                    let mut t = self.settings.theme;
+                    if w::segmented(ui, &mut t, &[(Theme::Dark, "Dark"), (Theme::Light, "Light")]) {
+                        self.settings.theme = t;
+                        theme::apply(ui.ctx(), t == Theme::Dark);
+                        self.touch_settings();
+                    }
+                });
+                setting_row(ui, "24-hour clock", "", |ui| {
+                    if w::switch(ui, &mut self.settings.clock_24h).changed() {
+                        self.touch_settings();
+                    }
+                });
+                setting_row(ui, "Interface size", "", |ui| {
+                    let mut s = (self.settings.ui_scale * 100.0).round() as i32;
+                    let mut sel = s;
+                    if w::segmented(ui, &mut sel, &[(90, "90%"), (100, "100%"), (110, "110%"), (125, "125%")]) {
+                        s = sel;
+                        self.settings.ui_scale = s as f32 / 100.0;
+                        ui.ctx().set_zoom_factor(self.settings.ui_scale);
+                        self.touch_settings();
+                    }
+                });
+            });
+
+            // Schedule
+            settings_group(ui, "Work schedule", |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+                    let mut changed = false;
+                    for (i, n) in names.iter().enumerate() {
+                        ui.vertical(|ui| {
+                            w::muted(ui, *n);
+                            changed |= ui
+                                .add(egui::DragValue::new(&mut self.data.prefs.schedule[i]).range(0.0..=24.0).speed(0.25).suffix(" h").max_decimals(2))
+                                .changed();
+                        });
+                    }
+                    if changed {
+                        self.data.prefs.updated = model::now_ms();
+                        self.touch();
+                    }
+                });
+                ui.add_space(6.0);
+                let total: f32 = self.data.prefs.schedule.iter().sum();
+                w::muted(ui, format!("{total} hours per week. Targets drive balance and overtime."));
+                ui.add_space(8.0);
+                setting_row(ui, "Week starts on Monday", "", |ui| {
+                    if w::switch(ui, &mut self.data.prefs.week_starts_monday).changed() {
+                        self.data.prefs.updated = model::now_ms();
+                        self.week = model::week_start(self.week + Duration::days(3), self.data.prefs.week_starts_monday);
+                        self.touch();
+                    }
+                });
+                setting_row(ui, "Vacation days per year", "Used for the leave balance in Calendar.", |ui| {
+                    if ui.add(egui::DragValue::new(&mut self.data.prefs.vacation_days).range(0.0..=366.0).speed(0.5).suffix(" days")).changed() {
+                        self.data.prefs.updated = model::now_ms();
+                        self.touch();
+                    }
+                });
+                setting_row(ui, "Currency symbol", "", |ui| {
+                    if w::field(ui, &mut self.data.prefs.currency, "$", 70.0).changed() {
+                        self.data.prefs.updated = model::now_ms();
+                        self.touch();
+                    }
+                });
+            });
+
+            settings_group(ui, "Public holidays", |ui| {
+                w::muted(ui, "Fetch nationwide public holidays into your calendar. Only the year and country code are sent (date.nager.at).");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    w::muted(ui, "Country");
+                    if w::field(ui, &mut self.data.prefs.country, "DE", 50.0).changed() {
+                        self.data.prefs.updated = model::now_ms();
+                        self.touch();
+                    }
+                    let y = model::today().year();
+                    for year in [y, y + 1] {
+                        let label = if self.holiday_busy { "Loading…".to_owned() } else { format!("Add {year}") };
+                        if w::button(ui, w::Kind::Subtle, None, &label).clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.fetch_holidays(&ctx, year);
+                        }
+                    }
+                });
+            });
+
+            settings_group(ui, "Automation", |ui| {
+                setting_row(ui, "Start timer when mrtimer opens", "Pair with launching mrtimer at login for hands-free tracking.", |ui| {
+                    if w::switch(ui, &mut self.settings.auto_start).changed() {
+                        self.touch_settings();
+                    }
+                });
+                setting_row(ui, "Stop timer when mrtimer quits", "", |ui| {
+                    if w::switch(ui, &mut self.settings.stop_on_quit).changed() {
+                        self.touch_settings();
+                    }
+                });
+                ui.add_space(4.0);
+                w::muted(ui, "Command line: mrtimer start <project> -m <note>, stop, break, toggle, status, today. Bind them to global hotkeys in your OS.");
+            });
+
+            // Tracking safety
+            settings_group(ui, "Forgotten timers", |ui| {
+                setting_row(
+                    ui,
+                    "Detect forgotten timers",
+                    "When the computer sleeps or mrtimer is closed while a timer runs, offer to stop it at the moment you left.",
+                    |ui| {
+                        if w::switch(ui, &mut self.settings.forgotten_enabled).changed() {
+                            self.touch_settings();
+                        }
+                    },
+                );
+                if self.settings.forgotten_enabled {
+                    setting_row(ui, "Away for longer than", "", |ui| {
+                        if ui.add(egui::DragValue::new(&mut self.settings.forgotten_after_min).range(5..=600).suffix(" min")).changed() {
+                            self.touch_settings();
+                        }
+                    });
+                    setting_row(ui, "Ask after a session of", "0 turns this check off.", |ui| {
+                        if ui.add(egui::DragValue::new(&mut self.settings.max_session_h).range(0..=24).suffix(" h")).changed() {
+                            self.touch_settings();
+                        }
+                    });
+                }
+            });
+
+            // Data
+            settings_group(ui, "Data", |ui| {
+                ui.horizontal(|ui| {
+                    if w::button(ui, w::Kind::Subtle, None, "Import CSV…").clicked() {
+                        self.import_csv();
+                    }
+                    if w::button(ui, w::Kind::Subtle, None, "Export all as CSV…").clicked() {
+                        self.export_csv(None, &format!("mrtimer-all-{}.csv", model::today()));
+                    }
+                    if w::button(ui, w::Kind::Ghost, None, "Open data folder").clicked() {
+                        let _ = open::that_detached(crate::store::dir());
+                    }
+                });
+                ui.add_space(6.0);
+                w::muted(ui, "Import reads mrtimer, Toggl, Clockify and Harvest style CSV columns. Duplicates are skipped.");
+                ui.add_space(2.0);
+                ui.label(RichText::new(crate::store::data_path().display().to_string()).font(theme::mono(11.5)).color(p.faint));
+            });
+
+            // Sync
+            self.sync_settings(ui);
+            ui.add_space(30.0);
+            ui.horizontal(|ui| {
+                w::muted(ui, format!("mrtimer {}", env!("CARGO_PKG_VERSION")));
+                ui.add_space(10.0);
+                for (k, d) in [("Space", "start/stop"), ("B", "break"), ("Ctrl K", "note"), ("Ctrl N", "add"), ("Ctrl M", "compact"), ("← →", "navigate")] {
+                    w::kbd(ui, k);
+                    w::muted(ui, d);
+                }
+            });
+            ui.add_space(30.0);
+        });
+    }
+
+    fn sync_settings(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        settings_group(ui, "Google Drive sync", |ui| {
+            if self.drive_connected() {
+                ui.horizontal(|ui| {
+                    w::paint_icon(ui.painter(), Rect::from_center_size(ui.cursor().min + vec2(8.0, 10.0), vec2(14.0, 14.0)), Icon::Check, p.good);
+                    ui.add_space(20.0);
+                    let who = if self.settings.drive.account.is_empty() { "your Google account".to_owned() } else { self.settings.drive.account.clone() };
+                    ui.label(RichText::new(format!("Connected to {who}")).font(theme::fm(13.5)));
+                });
+                ui.add_space(4.0);
+                let status = if self.sync_busy {
+                    "Syncing now…".to_owned()
+                } else if let Some(e) = &self.sync_err {
+                    format!("Last attempt failed: {e}")
+                } else if self.settings.last_sync > 0 {
+                    format!("Last synced {}", ago(now_s() - self.settings.last_sync))
+                } else {
+                    "Not synced yet".to_owned()
+                };
+                ui.label(RichText::new(status).color(if self.sync_err.is_some() { p.bad } else { p.muted }));
+                ui.add_space(8.0);
+                setting_row(ui, "Sync automatically", "On launch, shortly after each change, every 10 minutes and on quit.", |ui| {
+                    if w::switch(ui, &mut self.settings.auto_sync).changed() {
+                        self.touch_settings();
+                    }
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if w::button(ui, w::Kind::Primary, Some(Icon::Cloud), "Sync now").clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.start_sync(&ctx);
+                    }
+                    if w::button(ui, w::Kind::Ghost, None, "Disconnect").clicked() {
+                        let keep = (self.settings.drive.client_id.clone(), self.settings.drive.client_secret.clone());
+                        self.settings.drive = Default::default();
+                        self.settings.drive.client_id = keep.0;
+                        self.settings.drive.client_secret = keep.1;
+                        self.touch_settings();
+                    }
+                });
+            } else {
+                w::muted(
+                    ui,
+                    "Sync keeps one data file in your own Google Drive, in a hidden app folder that only mrtimer can read. \
+                     Every device that connects to the same Google account shares the same timesheet.",
+                );
+                ui.add_space(10.0);
+                ui.label(RichText::new("One-time setup").font(theme::fm(13.5)));
+                ui.add_space(2.0);
+                for (i, s) in [
+                    "Open Google Cloud Console, create a project and enable the Google Drive API.",
+                    "Under Google Auth Platform, configure the consent screen (External, add yourself as a test user).",
+                    "Create an OAuth client ID of type “Desktop app”. Paste its ID and secret below.",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{}.", i + 1)).font(theme::mono(12.5)).color(p.faint));
+                        w::muted(ui, *s);
+                    });
+                }
+                ui.add_space(4.0);
+                if ui.link("console.cloud.google.com/apis/credentials").clicked() {
+                    let _ = open::that_detached("https://console.cloud.google.com/apis/credentials");
+                }
+                ui.add_space(10.0);
+                egui::Grid::new("drive-grid").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+                    w::muted(ui, "Client ID");
+                    if w::field(ui, &mut self.settings.drive.client_id, "123…apps.googleusercontent.com", 420.0).changed() {
+                        self.touch_settings();
+                    }
+                    ui.end_row();
+                    w::muted(ui, "Client secret");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.settings.drive.client_secret)
+                                .password(true)
+                                .desired_width(420.0)
+                                .margin(egui::Margin::symmetric(10, 7)),
+                        )
+                        .changed()
+                    {
+                        self.touch_settings();
+                    }
+                    ui.end_row();
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let label = if self.sync_busy { "Waiting for browser…" } else { "Connect Google Drive" };
+                    if w::button(ui, w::Kind::Primary, Some(Icon::Cloud), label).clicked() && !self.sync_busy {
+                        let ctx = ui.ctx().clone();
+                        self.start_connect(&ctx);
+                    }
+                    if let Some(e) = &self.sync_err {
+                        ui.label(RichText::new(e).color(p.bad));
+                    }
+                });
+            }
+        });
+    }
+}
+
+fn fmt_days(v: f32) -> String {
+    if v.fract() == 0.0 { format!("{v:.0}d") } else { format!("{v:.1}d") }
+}
+
+fn absence_color(k: AbsenceKind, p: &Pal) -> Color32 {
+    match k {
+        AbsenceKind::Leave => p.good,
+        AbsenceKind::Sick => p.bad,
+        AbsenceKind::Holiday => Color32::from_rgb(150, 140, 255),
+    }
+}
+
+fn settings_group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
+    w::section_title(ui, title);
+    ui.add_space(8.0);
+    w::card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+    ui.add_space(22.0);
+}
+
+fn setting_row(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui)) {
+    let p = pal(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.set_max_width(ui.available_width() - 260.0);
+            ui.label(RichText::new(label).color(p.text));
+            if !help.is_empty() {
+                ui.label(RichText::new(help).font(theme::f(12.0)).color(p.muted));
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
+    });
+    ui.add_space(6.0);
+}
+
