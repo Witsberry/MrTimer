@@ -1,0 +1,191 @@
+//! Command line control, for scripts, launchers and global OS hotkeys.
+//! Commands edit the data file directly; a running window notices the file
+//! change and merges it within a couple of seconds.
+
+use crate::model::{self, Kind, now_s};
+use crate::{csvio, store, timefmt};
+
+const HELP: &str = "mrtimer: local-first time tracker
+
+USAGE
+  mrtimer                         open the app
+  mrtimer start [project] [-m note]
+                                  start work (project matched by name, created if new)
+  mrtimer stop                    stop the running timer
+  mrtimer break                   start a break
+  mrtimer toggle                  start if idle, stop if running
+  mrtimer status                  print what is running
+  mrtimer today                   print today's total and balance
+  mrtimer export FILE.csv         export all entries
+  mrtimer import FILE.csv         import entries (duplicates skipped)
+
+Data folder: set MRTIMER_HOME to override.";
+
+/// Returns `None` when no command was given (open the GUI).
+pub fn run(args: &[String]) -> Option<i32> {
+    let cmd = args.first()?.as_str();
+    #[cfg(windows)]
+    attach_console();
+    let code = match cmd {
+        "-h" | "--help" | "help" => {
+            println!("{HELP}");
+            0
+        }
+        "-V" | "--version" | "version" => {
+            println!("mrtimer {}", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        "start" => start(&args[1..]),
+        "stop" => edit(|d| {
+            if d.running().is_none() {
+                return Err("Nothing is running".into());
+            }
+            d.stop(now_s());
+            Ok("Stopped".into())
+        }),
+        "break" => edit(|d| {
+            d.start(Kind::Break, None, String::new(), now_s());
+            Ok("Break started".into())
+        }),
+        "toggle" => edit(|d| {
+            if d.running().map(|e| e.kind) == Some(Kind::Work) {
+                d.stop(now_s());
+                Ok("Stopped".into())
+            } else {
+                let s = store::load_settings();
+                let p = s.last_project.filter(|id| d.project(&Some(id.clone())).is_some());
+                d.start(Kind::Work, p, String::new(), now_s());
+                Ok("Started".into())
+            }
+        }),
+        "status" => {
+            let d = store::load_data();
+            match d.running() {
+                Some(e) => {
+                    let what = match e.kind {
+                        Kind::Break => "Break".to_owned(),
+                        Kind::Work => d.project(&e.project).map(|p| p.name.clone()).unwrap_or_else(|| "No project".into()),
+                    };
+                    let note = if e.note.is_empty() { String::new() } else { format!(" · {}", e.note) };
+                    println!("{what}{note} · {}", timefmt::hms(e.secs(now_s())));
+                }
+                None => println!("Idle"),
+            }
+            0
+        }
+        "today" => {
+            let d = store::load_data();
+            let t = model::today();
+            let (a, b) = model::day_range(t);
+            let st = d.stats(a, b, now_s());
+            let target = d.target_secs(t);
+            println!(
+                "Worked {} · breaks {} · target {} · balance {}",
+                timefmt::hm(st.work),
+                timefmt::hm(st.brk),
+                timefmt::hm(target),
+                timefmt::signed_hm(st.work - target)
+            );
+            0
+        }
+        "export" => match args.get(1) {
+            Some(f) => match csvio::export(&store::load_data(), std::path::Path::new(f), None) {
+                Ok(n) => {
+                    println!("Exported {n} entries to {f}");
+                    0
+                }
+                Err(e) => fail(&e),
+            },
+            None => fail("export needs a file name"),
+        },
+        "import" => match args.get(1) {
+            Some(f) => {
+                let mut d = store::load_data();
+                match csvio::import(&mut d, std::path::Path::new(f)) {
+                    Ok(r) => match store::save_data(&d) {
+                        Ok(()) => {
+                            println!(
+                                "Imported {} entries, {} new projects, {} duplicates skipped, {} unreadable rows",
+                                r.added, r.new_projects, r.skipped_dupes, r.bad_rows
+                            );
+                            0
+                        }
+                        Err(e) => fail(&e.to_string()),
+                    },
+                    Err(e) => fail(&e),
+                }
+            }
+            None => fail("import needs a file name"),
+        },
+        other => fail(&format!("unknown command '{other}'. Try: mrtimer help")),
+    };
+    Some(code)
+}
+
+fn fail(msg: &str) -> i32 {
+    eprintln!("mrtimer: {msg}");
+    1
+}
+
+fn edit(f: impl FnOnce(&mut model::Data) -> Result<String, String>) -> i32 {
+    let mut d = store::load_data();
+    match f(&mut d) {
+        Ok(msg) => match store::save_data(&d) {
+            Ok(()) => {
+                println!("{msg}");
+                0
+            }
+            Err(e) => fail(&e.to_string()),
+        },
+        Err(e) => fail(&e),
+    }
+}
+
+fn start(args: &[String]) -> i32 {
+    let mut words = Vec::new();
+    let mut note = String::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "-m" || a == "--note" {
+            note = it.by_ref().cloned().collect::<Vec<_>>().join(" ");
+        } else {
+            words.push(a.clone());
+        }
+    }
+    let name = words.join(" ");
+    let mut settings = store::load_settings();
+    let code = edit(|d| {
+        let project = if name.trim().is_empty() {
+            settings.last_project.clone().filter(|id| d.project(&Some(id.clone())).is_some())
+        } else {
+            let q = name.trim().to_lowercase();
+            let found = d
+                .find_project_by_name(&name)
+                .or_else(|| d.live_projects().find(|p| !p.archived && p.name.to_lowercase().starts_with(&q)))
+                .or_else(|| d.live_projects().find(|p| !p.archived && p.name.to_lowercase().contains(&q)))
+                .map(|p| p.id.clone());
+            Some(found.unwrap_or_else(|| d.add_project(&name)))
+        };
+        let label = d.project(&project).map(|p| p.name.clone()).unwrap_or_else(|| "No project".into());
+        d.start(Kind::Work, project.clone(), note.trim().to_owned(), now_s());
+        settings.last_project = project;
+        Ok(format!("Started {label}"))
+    });
+    if code == 0 {
+        let _ = store::save_settings(&settings);
+    }
+    code
+}
+
+/// Release builds on Windows are GUI-subsystem; borrow the parent console so
+/// command output is visible in cmd / PowerShell.
+#[cfg(windows)]
+fn attach_console() {
+    unsafe extern "system" {
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
