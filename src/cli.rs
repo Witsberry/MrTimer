@@ -16,7 +16,8 @@ USAGE
   mrtimer toggle                  start if idle, stop if running
   mrtimer status                  print what is running
   mrtimer today                   print today's total and balance
-  mrtimer export FILE.csv         export all entries
+  mrtimer doctor                  show what mrtimer can detect on this system
+  mrtimer export FILE.csv|.xlsx   export all entries
   mrtimer import FILE.csv         import entries (duplicates skipped)
 
 Data folder: set MRTIMER_HOME to override.";
@@ -73,6 +74,15 @@ pub fn run(args: &[String]) -> Option<i32> {
             }
             0
         }
+        "doctor" => {
+            println!("version      {} ({})", env!("CARGO_PKG_VERSION"), crate::updates::TARGET);
+            println!("data         {}", store::data_path().display());
+            println!("active app   {}", crate::platform::active_app().unwrap_or_else(|| "(not detectable here)".into()));
+            println!("screen lock  {}", crate::platform::screen_locked().map(|b| if b { "locked" } else { "unlocked" }).unwrap_or("(not detectable here)"));
+            let s = store::load_settings();
+            println!("drive        {}", if s.drive.refresh_token.is_empty() { "not connected".to_owned() } else { format!("connected {}", s.drive.account) });
+            0
+        }
         "today" => {
             let d = store::load_data();
             let t = model::today();
@@ -89,7 +99,11 @@ pub fn run(args: &[String]) -> Option<i32> {
             0
         }
         "export" => match args.get(1) {
-            Some(f) => match csvio::export(&store::load_data(), std::path::Path::new(f), None) {
+            Some(f) => match if f.to_lowercase().ends_with(".xlsx") {
+                crate::xlsx::export(&store::load_data(), std::path::Path::new(f), None)
+            } else {
+                csvio::export(&store::load_data(), std::path::Path::new(f), None)
+            } {
                 Ok(n) => {
                     println!("Exported {n} entries to {f}");
                     0
