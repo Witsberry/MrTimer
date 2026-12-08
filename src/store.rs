@@ -12,6 +12,16 @@ pub enum Theme {
     Light,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LockAction {
+    #[default]
+    Nothing,
+    /// Stop the timer at the moment the screen locked.
+    Stop,
+    /// Switch to a break while locked, resume work on unlock.
+    Break,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct DriveAuth {
@@ -48,6 +58,16 @@ pub struct Settings {
     pub auto_start: bool,
     /// Stop a running timer when the app quits.
     pub stop_on_quit: bool,
+    pub lock_action: LockAction,
+    /// Record which app is in front (stays on this device).
+    pub track_apps: bool,
+    pub apps_only_while_running: bool,
+    /// Closing the window hides it to the tray instead of quitting.
+    pub close_to_tray: bool,
+    /// Linux: run through XWayland so the tray can hide and show the window.
+    pub prefer_x11: bool,
+    pub check_updates: bool,
+    pub last_update_check: i64,
 }
 
 impl Default for Settings {
@@ -66,6 +86,13 @@ impl Default for Settings {
             ui_scale: 1.0,
             auto_start: false,
             stop_on_quit: false,
+            lock_action: LockAction::Nothing,
+            track_apps: false,
+            apps_only_while_running: true,
+            close_to_tray: true,
+            prefer_x11: false,
+            check_updates: true,
+            last_update_check: 0,
         }
     }
 }
