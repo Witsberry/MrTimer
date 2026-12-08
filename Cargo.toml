@@ -12,12 +12,29 @@ serde_json = "1.0.157"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std", "serde"] }
 csv = "1.4"
 dirs = "7"
-ureq = { version = "3.6", features = ["json"] }
+# rustls with the ring provider: much smaller than the default aws-lc C library.
+ureq = { version = "3.6", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 getrandom = "0.4"
 sha2 = "0.11.3"
 base64 = "0.23"
 open = "5.4"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
+
+# zbus / x11rb / objc2 versions match what eframe already links, so the
+# platform layer adds no duplicate copies to the binary.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.8", default-features = false, features = ["async-io", "blocking"] }
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+x11rb = "0.13"
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [profile.release]
 opt-level = "z"
@@ -26,5 +43,13 @@ codegen-units = 1
 panic = "abort"
 strip = true
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
+
+# Windows: embed the app icon in mrtimer.exe (only when building on Windows).
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1.34", default-features = false }

@@ -1,60 +1,53 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod activity;
 mod app;
+mod brand;
 mod cli;
 mod csvio;
 mod model;
+mod platform;
 mod report;
 mod store;
 mod sync;
 mod theme;
 mod timefmt;
+mod tray;
+mod updates;
 mod views;
 mod widgets;
+mod xlsx;
 
 fn icon() -> eframe::egui::IconData {
-    // 64x64 clock-face mark drawn at startup: no image decoder needed.
-    let n = 64usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    let c = (n as f32 - 1.0) / 2.0;
-    for y in 0..n {
-        for x in 0..n {
-            let (dx, dy) = (x as f32 - c, y as f32 - c);
-            let d = (dx * dx + dy * dy).sqrt();
-            let i = (y * n + x) * 4;
-            let mut px = None;
-            if d <= 31.0 {
-                px = Some([22, 23, 26, 255]);
-            }
-            if (d - 22.0).abs() <= 3.0 {
-                px = Some([236, 236, 238, 255]);
-            }
-            // hand
-            if dx.abs() <= 2.5 && (-15.0..=0.0).contains(&dy) {
-                px = Some([236, 236, 238, 255]);
-            }
-            // recording dot
-            let (rx, ry) = (x as f32 - 50.0, y as f32 - 13.0);
-            if (rx * rx + ry * ry).sqrt() <= 8.0 {
-                px = Some([255, 92, 57, 255]);
-            }
-            if let Some(p) = px {
-                rgba[i..i + 4].copy_from_slice(&p);
-            }
-        }
-    }
-    eframe::egui::IconData { rgba, width: n as u32, height: n as u32 }
+    // Pre-rendered from assets/brand/mrtimer-mark.svg by tools/brand.py.
+    eframe::egui::IconData { rgba: include_bytes!("../assets/icons/app-256.rgba").to_vec(), width: 256, height: 256 }
 }
 
 fn main() -> eframe::Result {
+    // TLS for Drive sync, holidays and updates.
+    #[allow(deprecated)] // ring provider: no post-quantum key exchange, but no C toolchain or big binary
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);
     }
+    // Wayland gives apps no way to hide or raise their own window, which a
+    // tray app needs. If asked, start under XWayland instead: winit picks
+    // X11 when WAYLAND_DISPLAY is absent. It is restored in App::new so
+    // anything we launch (browser, file manager) still sees Wayland.
+    #[cfg(target_os = "linux")]
+    if store::load_settings().prefer_x11 && std::env::var_os("DISPLAY").is_some()
+        && let Some(w) = std::env::var_os("WAYLAND_DISPLAY") {
+            // SAFETY: still single-threaded here.
+            unsafe {
+                std::env::set_var("MRTIMER_WAYLAND_DISPLAY", w);
+                std::env::remove_var("WAYLAND_DISPLAY");
+            }
+        }
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("mrtimer")
+            .with_title("Mr.Timer")
             .with_app_id("mrtimer")
             .with_inner_size([1120.0, 740.0])
             .with_min_inner_size([760.0, 520.0])
