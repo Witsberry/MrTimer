@@ -1323,6 +1323,7 @@ impl App {
                     "Open Google Cloud Console, create a project and enable the Google Drive API.",
                     "Under Google Auth Platform, configure the consent screen (External, add yourself as a test user).",
                     "Create an OAuth client ID of type “Desktop app”. Paste its ID and secret below.",
+                    "Under Audience, press “Publish app”. In Testing mode Google ends sign-ins after 7 days; published, you stay signed in.",
                 ]
                 .iter()
                 .enumerate()

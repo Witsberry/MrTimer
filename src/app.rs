@@ -299,7 +299,9 @@ impl App {
             match m {
                 sync::Msg::Connected(a) => {
                     self.settings.drive = a;
-                    self.touch_settings();
+                    // Write the refresh token to disk right away: losing it
+                    // to a crash would mean signing in again.
+                    let _ = store::save_settings(&self.settings);
                     self.notify("Connected to Google Drive");
                     self.start_sync(ctx);
                 }
@@ -323,6 +325,16 @@ impl App {
                         }
                         Err(e) => self.notify_err(format!("Holidays: {e}")),
                     }
+                }
+                sync::Msg::AuthExpired(detail) => {
+                    eprintln!("mrtimer: Google session ended: {detail}");
+                    let d = &mut self.settings.drive;
+                    d.refresh_token.clear();
+                    d.access_token.clear();
+                    d.expires_at = 0;
+                    self.sync_err = Some("Google sign-in expired or was revoked. Connect again in Settings.".into());
+                    self.touch_settings();
+                    self.notify_err("Google Drive: sign in again to keep syncing");
                 }
                 sync::Msg::Failed(e) => {
                     self.sync_err = Some(e.clone());

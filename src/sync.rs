@@ -20,8 +20,13 @@ const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata openid email";
 const FILE_NAME: &str = "mrtimer-data.json";
 
+/// Prefix on errors meaning the refresh token is dead and the user must
+/// sign in again. Every other failure (offline, 5xx) keeps the session.
+pub const AUTH_EXPIRED: &str = "auth-expired:";
+
 pub enum Msg {
     Connected(DriveAuth),
+    AuthExpired(String),
     Synced { merged: Data, auth: DriveAuth },
     Failed(String),
     Holidays(Result<Vec<(chrono::NaiveDate, String)>, String>),
@@ -224,10 +229,21 @@ fn ensure_token(a: &mut DriveAuth) -> Result<(), String> {
     if !a.client_secret.trim().is_empty() {
         form.push(("client_secret", a.client_secret.trim().to_owned()));
     }
-    let body = read_body(agent().post(TOKEN_URL).send_form(form).map_err(|e| e.to_string())?)?;
+    let body = match read_body(agent().post(TOKEN_URL).send_form(form).map_err(|e| e.to_string())?) {
+        Ok(b) => b,
+        // Revoked, expired (7-day limit for "Testing" consent screens), or
+        // the OAuth client was deleted.
+        Err(e) if e.contains("invalid_grant") || e.contains("invalid_client") || e.contains("unauthorized_client") => {
+            return Err(format!("{AUTH_EXPIRED}{e}"));
+        }
+        Err(e) => return Err(e),
+    };
     let t: TokenResp = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     a.access_token = t.access_token;
     a.expires_at = now_s() + t.expires_in - 60;
+    if let Some(r) = t.refresh_token {
+        a.refresh_token = r; // Google may rotate it
+    }
     Ok(())
 }
 
@@ -336,7 +352,10 @@ pub fn spawn_sync(auth: DriveAuth, data: Data, tx: Sender<Msg>, ctx: eframe::egu
     std::thread::spawn(move || {
         let m = match sync(auth, data) {
             Ok((merged, auth)) => Msg::Synced { merged, auth },
-            Err(e) => Msg::Failed(e),
+            Err(e) => match e.strip_prefix(AUTH_EXPIRED) {
+                Some(detail) => Msg::AuthExpired(detail.to_owned()),
+                None => Msg::Failed(e),
+            },
         };
         let _ = tx.send(m);
         ctx.request_repaint();

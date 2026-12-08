@@ -13,13 +13,14 @@ pub enum Theme {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
 pub struct DriveAuth {
     pub client_id: String,
     pub client_secret: String,
+    /// Long-lived. Kept so sign-in happens once per device, not per launch.
     pub refresh_token: String,
-    #[serde(skip)]
+    /// Short-lived (1 h); cached so a quick relaunch needs no token round-trip.
     pub access_token: String,
-    #[serde(skip)]
     pub expires_at: i64,
     pub file_id: String,
     pub account: String,
@@ -133,4 +134,25 @@ pub fn load_settings() -> Settings {
 
 pub fn save_settings(s: &Settings) -> std::io::Result<()> {
     save(&settings_path(), s, true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drive_session_survives_restart() {
+        let mut s = Settings::default();
+        s.drive.client_id = "cid".into();
+        s.drive.refresh_token = "1//refresh".into();
+        s.drive.access_token = "ya29.access".into();
+        s.drive.expires_at = 42;
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.drive.refresh_token, "1//refresh");
+        assert_eq!(back.drive.access_token, "ya29.access");
+        assert_eq!(back.drive.expires_at, 42);
+        // Older settings files without new fields still load.
+        let old: Settings = serde_json::from_str(r#"{"drive":{"client_id":"x","client_secret":"","refresh_token":"r","file_id":"","account":""}}"#).unwrap();
+        assert_eq!(old.drive.refresh_token, "r");
+    }
 }
