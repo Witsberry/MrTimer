@@ -193,11 +193,18 @@ pub fn tiles(ui: &mut Ui, p: &Pal, items: &[Tile]) {
             painter.rect_filled(chip.expand(3.0), CornerRadius::same(4), t.accent.gamma_multiply(0.22));
             painter.rect_filled(chip, CornerRadius::same(2), t.accent);
             painter.text(pos2(chip.right() + 10.0, chip.center().y), Align2::LEFT_CENTER, t.caption, theme::fm(12.0), p.muted);
+            // Shrink long values (money) to fit narrow tiles.
+            let room = w - 28.0;
+            let mut size = 24.0;
+            let probe = painter.layout_no_wrap(t.value.clone(), theme::mono(size), p.text).size().x;
+            if probe > room {
+                size = (size * room / probe).max(13.0);
+            }
             painter.text(
                 pos2(r.left() + 14.0, r.top() + 50.0),
                 Align2::LEFT_CENTER,
                 &t.value,
-                theme::mono(24.0),
+                theme::mono(size),
                 t.value_color.unwrap_or(p.text),
             );
             if let Some(sub) = &t.sub {
