@@ -1689,6 +1689,14 @@ impl App {
                 ui.label(RichText::new(crate::store::data_path().display().to_string()).font(theme::mono(11.5)).color(p.faint));
             });
 
+            settings_group(ui, "Reset", |ui| {
+                setting_row(ui, "Reset everything", "Erases this computer's Mr.Timer data and settings after saving a backup. Google Drive is not touched.", |ui| {
+                    if w::button(ui, w::Kind::Danger, None, "Reset…").clicked() {
+                        self.reset_open = true;
+                    }
+                });
+            });
+
             // Sync
             self.sync_settings(ui);
             ui.add_space(30.0);

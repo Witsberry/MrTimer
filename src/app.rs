@@ -187,6 +187,9 @@ pub struct App {
     pub shot_err: Option<String>,
     /// The review window is open.
     pub shot_review: bool,
+    /// "Reset everything" window: open, and its "I understand" box.
+    pub reset_open: bool,
+    reset_ack: bool,
     /// Thumbnails for the review window, by file path.
     shot_tex: std::collections::HashMap<std::path::PathBuf, egui::TextureHandle>,
     #[cfg(debug_assertions)]
@@ -306,6 +309,8 @@ impl App {
             shot_upload_last: Instant::now(),
             shot_err: None,
             shot_review: false,
+            reset_open: false,
+            reset_ack: false,
             shot_tex: Default::default(),
             splash: (std::env::var_os("MRTIMER_SHOTS").is_none() && std::env::var_os("MRTIMER_NO_SPLASH").is_none()).then(Instant::now),
             #[cfg(debug_assertions)]
@@ -1909,6 +1914,123 @@ impl App {
         }
     }
 
+    // ---------- reset ----------
+
+    /// Background work whose result would write old data or a Google
+    /// sign-in back after a reset.
+    fn reset_blocked(&self) -> Option<&'static str> {
+        if self.sync_busy {
+            Some("Google Drive sync is running. Try again in a moment.")
+        } else if self.shot_upload_busy || self.shot_busy {
+            Some("A screenshot is being taken or uploaded. Try again in a moment.")
+        } else if self.holiday_busy {
+            Some("Public holidays are loading. Try again in a moment.")
+        } else {
+            None
+        }
+    }
+
+    fn reset_everything(&mut self, ctx: &egui::Context) {
+        if let Some(why) = self.reset_blocked() {
+            self.notify_err(why);
+            return;
+        }
+        // Back up exactly what is on disk now, edits from the CLI included.
+        self.persist(true);
+        self.merge_external();
+        let path = match store::reset(&self.data) {
+            Ok(p) => p,
+            Err(e) => {
+                self.notify_err(e);
+                return;
+            }
+        };
+        self.data = store::load_data();
+        self.settings = store::load_settings();
+        self.usage = crate::activity::Usage::default();
+        self.usage_dirty = false;
+        self.disk_mtime = store::data_mtime();
+        self.dirty = false;
+        self.settings_dirty = false;
+        self.edit = None;
+        self.proj_edit = None;
+        self.inv_edit = None;
+        self.proj_open = None;
+        self.forgotten = None;
+        self.lock_resume = None;
+        self.next_note.clear();
+        self.sync_err = None;
+        self.sync_due = None;
+        self.shot_err = None;
+        self.shot_next = None;
+        self.shot_pending.clear();
+        self.shot_pending_at = None;
+        self.shot_sig.clear();
+        self.shot_tex.clear();
+        self.shot_review = false;
+        self.view = View::Day;
+        self.day = model::today();
+        theme::apply(ctx, self.settings.theme == Theme::Dark);
+        ctx.set_zoom_factor(self.settings.ui_scale.clamp(0.75, 2.0));
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.notify(format!("Everything was reset. Backup saved as {name}"));
+    }
+
+    fn reset_modal(&mut self, ctx: &egui::Context) {
+        if !self.reset_open {
+            return;
+        }
+        let p = pal(ctx);
+        let blocked = self.reset_blocked();
+        let mut close = false;
+        let mut go = false;
+        let resp = egui::Modal::new(egui::Id::unique("reset-modal")).backdrop_color(Color32::from_black_alpha(140)).frame(w::modal_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.label(RichText::new("Reset everything?").font(theme::fx(20.0)));
+            ui.add_space(12.0);
+            let para = |ui: &mut Ui, t: &str, c: Color32| {
+                ui.add(egui::Label::new(RichText::new(t).color(c)).wrap());
+                ui.add_space(8.0);
+            };
+            para(ui, "Erased on this computer: every project, time entry, leave day and holiday, your invoice details and preferences, app usage, and screenshots not yet uploaded. Settings go back to their defaults and this computer signs out of Google Drive.", p.text);
+            para(
+                ui,
+                &format!("A full backup is saved first, in {}. Restore it any time from Settings, Backups.", store::reset_backup_dir().display()),
+                p.muted,
+            );
+            para(ui, "Google Drive is not touched: your synced copy, backups and screenshots stay there. Connect Drive again and that data comes back, so to start clean everywhere, delete the Mr.Timer folder in Drive first.", p.muted);
+            ui.horizontal(|ui| {
+                w::switch(ui, &mut self.reset_ack);
+                ui.label("I understand");
+            });
+            if let Some(why) = blocked {
+                ui.add_space(6.0);
+                ui.label(RichText::new(why).color(p.warn));
+            }
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let ready = self.reset_ack && blocked.is_none();
+                if ui.add_enabled_ui(ready, |ui| w::button(ui, w::Kind::Danger, Some(Icon::Trash), "Back up and reset")).inner.clicked() {
+                    go = true;
+                }
+                if w::button(ui, w::Kind::Ghost, None, "Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if go {
+            self.reset_everything(ctx);
+            close = true;
+        }
+        if close || resp.should_close() {
+            self.reset_open = false;
+            self.reset_ack = false;
+        }
+        if blocked.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+    }
+
     // ---------- work screenshots ----------
 
     /// Screenshots on for this project, and approved on this device with
@@ -2315,6 +2437,7 @@ impl eframe::App for App {
         self.entry_modal(&ctx);
         self.project_modal(&ctx);
         self.shot_review_modal(&ctx);
+        self.reset_modal(&ctx);
         self.invoice_modal(&ctx);
         self.toast_ui(&ctx);
         self.mini_window(&ctx);

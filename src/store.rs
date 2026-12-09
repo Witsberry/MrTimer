@@ -255,6 +255,36 @@ pub fn auto_backup(d: &Data, keep: usize) -> Option<PathBuf> {
     wrote
 }
 
+/// Backups written just before a reset. A folder of their own, so the
+/// daily backup pruning never removes them.
+pub fn reset_backup_dir() -> PathBuf {
+    dir().join("backups-before-reset")
+}
+
+/// Erases this computer's Mr.Timer data after saving and checking a full
+/// backup of `d`. Returns the backup. Nothing is erased if the backup
+/// can't be written or read back. Google Drive is not touched.
+pub fn reset(d: &Data) -> Result<PathBuf, String> {
+    let dir = reset_backup_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    let path = dir.join(format!("Mr.Timer before reset {}.{}", chrono::Local::now().format("%Y-%m-%d %H-%M-%S"), crate::db::EXT));
+    crate::db::write_backup(d, &path).map_err(|e| format!("Backup failed, nothing was reset: {e}"))?;
+    let back = crate::db::read_backup(&path).map_err(|e| format!("The backup could not be read back, nothing was reset: {e}"))?;
+    if back.projects.len() != d.projects.len() || back.entries.len() != d.entries.len() || back.absences.len() != d.absences.len() {
+        return Err("The backup did not match your data, nothing was reset".into());
+    }
+    let mut c = crate::db::open(&data_path())?;
+    crate::db::wipe(&mut c)?;
+    // Screenshots not yet uploaded, and the Drive folder ids they used.
+    let _ = std::fs::remove_dir_all(dir_screenshots());
+    save_settings(&Settings::default()).map_err(|e| format!("Data erased, but settings could not be reset: {e}"))?;
+    Ok(path)
+}
+
+fn dir_screenshots() -> PathBuf {
+    dir().join("screenshots")
+}
+
 /// "Mr.Timer 2026-12-09.mrtimer": sorts by date.
 pub fn backup_name(day: chrono::NaiveDate) -> String {
     format!("Mr.Timer {}.{}", day.format("%Y-%m-%d"), crate::db::EXT)

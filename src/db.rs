@@ -295,6 +295,16 @@ pub fn write(c: &mut Connection, d: &Data) -> Result<(), String> {
 
 // ------------------------------------------------------------ app usage
 
+/// Deletes every record (projects, entries, absences, preferences, app
+/// usage) and compacts the file so nothing deleted stays readable in it.
+pub fn wipe(c: &mut Connection) -> Result<(), String> {
+    let tx = c.transaction().map_err(e)?;
+    tx.execute_batch("DELETE FROM projects; DELETE FROM entries; DELETE FROM absences; DELETE FROM app_usage; DELETE FROM meta WHERE key = 'prefs';")
+        .map_err(e)?;
+    tx.commit().map_err(e)?;
+    c.execute_batch("VACUUM;").map_err(e)
+}
+
 pub fn read_usage(c: &Connection) -> Result<BTreeMap<NaiveDate, BTreeMap<String, u32>>, String> {
     let mut out: BTreeMap<NaiveDate, BTreeMap<String, u32>> = BTreeMap::new();
     let mut q = c.prepare("SELECT day, app, secs FROM app_usage").map_err(e)?;
@@ -429,6 +439,26 @@ mod tests {
         d.prefs.currency = "€".into();
         d.prefs.updated = 5;
         d
+    }
+
+    #[test]
+    fn wipe_leaves_nothing() {
+        let dir = std::env::temp_dir().join(format!("mrtimer-test-{}", crate::model::new_id()));
+        let path = dir.join("mrtimer.db");
+        let mut c = open(&path).unwrap();
+        write(&mut c, &sample()).unwrap();
+        let mut usage = BTreeMap::new();
+        usage.entry(crate::model::today()).or_insert_with(BTreeMap::new).insert("Editor".to_owned(), 60u32);
+        write_usage(&mut c, &usage, crate::model::today() - chrono::Duration::days(1)).unwrap();
+        wipe(&mut c).unwrap();
+        let back = read(&c).unwrap();
+        assert!(back.projects.is_empty() && back.entries.is_empty() && back.absences.is_empty());
+        assert_eq!(back.prefs.currency, Data::default().prefs.currency);
+        assert!(read_usage(&c).unwrap().is_empty());
+        // Still a working database afterwards.
+        write(&mut c, &sample()).unwrap();
+        assert_eq!(read(&c).unwrap().projects.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
