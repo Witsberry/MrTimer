@@ -5,6 +5,7 @@ mod activity;
 mod app;
 mod brand;
 mod crash;
+mod instance;
 mod invoice;
 mod pdf;
 #[cfg(target_os = "linux")]
@@ -54,6 +55,13 @@ fn main() -> eframe::Result {
                 std::env::remove_var("WAYLAND_DISPLAY");
             }
         }
+    // One copy at a time: a second launch shows the running one instead.
+    let restarted = std::env::var_os(instance::RESTART_ENV).is_some();
+    // SAFETY: still single-threaded here.
+    unsafe { std::env::remove_var(instance::RESTART_ENV) };
+    if !instance::claim(restarted) {
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     desktop::ensure();
     let options = eframe::NativeOptions {

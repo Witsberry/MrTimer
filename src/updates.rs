@@ -153,7 +153,8 @@ pub fn cleanup() {
 
 pub fn restart() {
     if let Some(exe) = exe() {
-        let _ = std::process::Command::new(exe).spawn();
+        // The new copy waits for this one to quit before it takes over.
+        let _ = std::process::Command::new(exe).env(crate::instance::RESTART_ENV, "1").spawn();
     }
 }
 

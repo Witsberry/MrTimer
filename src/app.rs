@@ -201,6 +201,7 @@ impl App {
         spawn_watchdog(alive.clone(), sleep_tx, cc.egui_ctx.clone());
 
         let (tray_tx, tray_rx) = channel();
+        crate::instance::serve(tray_tx.clone(), cc.egui_ctx.clone());
         let tray = crate::tray::Tray::new(tray_tx, cc.egui_ctx.clone());
         let (act_tx, act_rx) = channel();
         let act_flags: Arc<crate::activity::Flags> = Default::default();
