@@ -9,6 +9,66 @@ Your data lives in a local SQLite database, with `.mrtimer` backups, and optiona
 
 ![Mr.Timer: today's timeline, figures and entries](docs/screenshots/today.png)
 
+## Install
+
+Download from the [latest release](https://github.com/Witsberry/MrTimer/releases/latest). It is a single
+file with no installer. Put it in a folder you own, so Mr.Timer can update itself.
+
+### Linux
+
+64-bit Intel/AMD, glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, and most current distributions).
+
+```sh
+mkdir -p ~/.local/bin
+curl -fL -o ~/.local/bin/mrtimer \
+  https://github.com/Witsberry/MrTimer/releases/latest/download/mrtimer-x86_64-unknown-linux-gnu
+chmod +x ~/.local/bin/mrtimer
+~/.local/bin/mrtimer
+```
+
+On first start Mr.Timer adds itself to the app menu with its icon. After that, open it from the menu
+like any other app. The command line (`mrtimer start`, `mrtimer status`, …) works if `~/.local/bin` is in your `PATH`.
+
+### Windows
+
+64-bit Windows 10 or 11.
+
+1. Download `mrtimer-x86_64-pc-windows-msvc.exe`.
+2. Make a folder such as `%LOCALAPPDATA%\Programs\Mr.Timer`, move the file there and rename it `mrtimer.exe`.
+3. Double-click it. The build is not code-signed yet, so SmartScreen may warn: choose **More info → Run anyway**.
+4. To pin it, right-click `mrtimer.exe` and choose **Pin to Start** or **Pin to taskbar**.
+
+Avoid `C:\Program Files`: Mr.Timer cannot update itself there without administrator rights.
+
+### macOS
+
+Apple Silicon (M1 and later): `mrtimer-aarch64-apple-darwin.app.zip`. Intel Macs: `mrtimer-x86_64-apple-darwin.app.zip`.
+Not sure? Apple menu → **About This Mac**: "Chip: Apple M…" means Apple Silicon.
+
+1. Open the zip and drag **Mr.Timer.app** into **Applications**.
+2. Open it. The app is not notarized yet, so macOS blocks the first start: go to **System Settings → Privacy &
+   Security**, scroll down and click **Open Anyway** next to Mr.Timer.
+3. If macOS says the app "is damaged", run this once in Terminal, then open it again:
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/Mr.Timer.app
+   ```
+
+### Updates
+
+Mr.Timer checks GitHub once a day and shows **Update 0.x.y available** in the sidebar. Click it to download the
+new version; it is installed only if its SHA-256 matches. Then click **Restart to update**. Turn the daily
+check off under Settings → Updates → *Check for updates daily*.
+
+### Uninstall
+
+Your data stays when you remove the app. Delete the data folder too to remove everything:
+
+| | App | Data |
+|---|---|---|
+| Linux | run `mrtimer uninstall` (removes the menu entry and icons), then delete `~/.local/bin/mrtimer` | `~/.local/share/mrtimer` |
+| Windows | delete `mrtimer.exe` and any pinned shortcuts | `%APPDATA%\mrtimer` |
+| macOS | move **Mr.Timer.app** to the Bin | `~/Library/Application Support/mrtimer` |
+
 ## Screenshots
 
 <table>
