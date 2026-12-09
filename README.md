@@ -1,16 +1,11 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/mrtimer-logo.svg">
-    <img src="assets/brand/mrtimer-logo-on-light.svg" alt="Mr.Timer" height="56">
-  </picture>
-</p>
+<p align="center"><img src="assets/brand/mrtimer-banner.svg" alt="Mr.Timer: Time, kept honestly." width="640"></p>
 
 # Mr.Timer
 
 *Time, kept honestly.* Made by [Witsberry](https://witsberry.com).
 
 A fast, local-first time tracker. One small native binary for Linux, Windows and macOS.
-Your data lives in a JSON file on your machine, and optionally syncs through **your own** Google Drive.
+Your data lives in a local SQLite database, with `.mrtimer` backups, and optionally syncs through **your own** Google Drive.
 
 ![Mr.Timer: today's timeline, figures and entries](docs/screenshots/today.png)
 
@@ -119,7 +114,7 @@ to get full hide/show from the tray.
 ## Brand
 
 `assets/brand/` holds the Mr.Timer mark (app icon, macOS variant, mono, glyph), the logo and wordmark for dark
-and light backgrounds, tray icons, PNG sizes, `mrtimer.ico` and `mrtimer.icns`. Text is converted to outlines,
+and light backgrounds, a banner that reads on any background, tray icons, PNG sizes, `mrtimer.ico` and `mrtimer.icns`. Text is converted to outlines,
 so the SVGs render the same everywhere. All of it is generated from one geometry:
 
 ```sh
@@ -131,7 +126,16 @@ python3 -m venv .venv && .venv/bin/pip install fonttools cairosvg pillow
 
 Push a tag like `v0.2.0`: CI builds all four targets and publishes a GitHub release with
 `mrtimer-<target>[.exe]` and `.sha256` files. Set `repository` in `Cargo.toml` to that GitHub repo to turn on
-update checks in the app.
+update checks in the app. macOS targets also get `mrtimer-<target>.app.zip`, a `Mr.Timer.app` bundle
+with the icon, ready for Applications.
+
+## App icon and launcher
+
+- **Windows**: the icon is built into `mrtimer.exe`, so Explorer, the taskbar and shortcuts show it.
+- **macOS**: use `Mr.Timer.app` from the release for the Dock, Launchpad and Finder icon.
+- **Linux**: on first start Mr.Timer adds itself to the app menu (`~/.local/share/applications`), installs
+  its icon in every size and registers `.mrtimer` files, so the dock and app grid show it too. It repairs the
+  entry if you move the binary. Run `mrtimer install` / `mrtimer uninstall` to do it by hand.
 
 ## Build
 

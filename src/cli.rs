@@ -22,6 +22,8 @@ USAGE
   mrtimer backup [FILE.mrtimer]   save everything to a backup file
   mrtimer restore FILE.mrtimer    merge a backup in (nothing is deleted)
   mrtimer FILE.mrtimer            restore a backup, then open the app
+  mrtimer install                 add Mr.Timer to the app menu with its icon (Linux)
+  mrtimer uninstall               remove that menu entry and icon (Linux)
 
 Data folder: set MRTIMER_HOME to override.";
 
@@ -85,6 +87,28 @@ pub fn run(args: &[String]) -> Option<i32> {
             }
             0
         }
+        #[cfg(target_os = "linux")]
+        "install" => match crate::desktop::install() {
+            Ok(p) => {
+                println!("Added Mr.Timer to the app menu: {}", p.display());
+                0
+            }
+            Err(e) => {
+                eprintln!("mrtimer: {e}");
+                1
+            }
+        },
+        #[cfg(target_os = "linux")]
+        "uninstall" => match crate::desktop::uninstall() {
+            Ok(()) => {
+                println!("Removed the Mr.Timer menu entry and icons. Your data is untouched.");
+                0
+            }
+            Err(e) => {
+                eprintln!("mrtimer: {e}");
+                1
+            }
+        },
         "doctor" => {
             println!("version      {} ({})", env!("CARGO_PKG_VERSION"), crate::updates::TARGET);
             println!("data         {}", store::data_path().display());

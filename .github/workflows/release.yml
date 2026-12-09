@@ -50,6 +50,42 @@ jobs:
           cd dist
           if command -v sha256sum >/dev/null; then sum=$(sha256sum "$name"); else sum=$(shasum -a 256 "$name"); fi
           echo "${sum%% *}  $name" > "$name.sha256"
+      # macOS: also ship a proper app bundle, so Finder, Launchpad and the
+      # Dock show the Mr.Timer icon. The raw binary above stays for the updater.
+      - name: macOS app bundle
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          app="dist/Mr.Timer.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/mrtimer" "$app/Contents/MacOS/mrtimer"
+          cp assets/brand/mrtimer.icns "$app/Contents/Resources/mrtimer.icns"
+          cat > "$app/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Mr.Timer</string>
+            <key>CFBundleDisplayName</key><string>Mr.Timer</string>
+            <key>CFBundleIdentifier</key><string>com.witsberry.mrtimer</string>
+            <key>CFBundleExecutable</key><string>mrtimer</string>
+            <key>CFBundleIconFile</key><string>mrtimer</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${version}</string>
+            <key>CFBundleVersion</key><string>${version}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+            <key>CFBundleDocumentTypes</key><array><dict>
+              <key>CFBundleTypeName</key><string>Mr.Timer backup</string>
+              <key>CFBundleTypeExtensions</key><array><string>mrtimer</string></array>
+              <key>CFBundleTypeIconFile</key><string>mrtimer</string>
+              <key>CFBundleTypeRole</key><string>Editor</string>
+            </dict></array>
+          </dict></plist>
+          PLIST
+          codesign --force --deep --sign - "$app"
+          (cd dist && ditto -c -k --keepParent Mr.Timer.app "mrtimer-${{ matrix.target }}.app.zip" && rm -rf Mr.Timer.app)
       - uses: actions/upload-artifact@v7
         with:
           name: mrtimer-${{ matrix.target }}

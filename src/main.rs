@@ -4,6 +4,8 @@
 mod activity;
 mod app;
 mod brand;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod cli;
 mod csvio;
 mod db;
@@ -46,6 +48,8 @@ fn main() -> eframe::Result {
                 std::env::remove_var("WAYLAND_DISPLAY");
             }
         }
+    #[cfg(target_os = "linux")]
+    desktop::ensure();
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("Mr.Timer")
