@@ -13,9 +13,10 @@ use std::io::Write as _;
 pub const W: f32 = 595.28;
 pub const H: f32 = 841.89;
 
-pub const REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
-pub const BOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
-/// Scripts Geist lacks. Used on screen too (theme.rs) and embedded in a PDF
+/// Plus Jakarta Sans, shared with the app's own text (theme.rs).
+pub const REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
+pub const BOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+/// Scripts Jakarta lacks. Used on screen too (theme.rs) and embedded in a PDF
 /// only when the text needs them.
 pub const SINHALA: &[u8] = include_bytes!("../assets/fonts/NotoSansSinhala-Regular.ttf");
 pub const TAMIL: &[u8] = include_bytes!("../assets/fonts/NotoSansTamil-Regular.ttf");
@@ -26,7 +27,7 @@ pub enum Face {
     Bold,
 }
 
-/// Font slots: 0 Geist Regular, 1 Geist SemiBold, then the fallbacks.
+/// Font slots: 0 Jakarta Regular, 1 Jakarta SemiBold, then the fallbacks.
 const FALLBACKS: [usize; 2] = [2, 3];
 
 struct FontState {
@@ -104,8 +105,8 @@ impl FontState {
     }
 }
 
-/// Splits text into runs of one font. Geist (the face's own font) is
-/// preferred; a fallback takes characters Geist lacks, and keeps the
+/// Splits text into runs of one font. Jakarta (the face's own font) is
+/// preferred; a fallback takes characters Jakarta lacks, and keeps the
 /// marks, joiners and spaces that follow so clusters stay whole.
 fn runs<'a>(fonts: &[FontState], text: &'a str, primary: usize) -> Vec<(usize, &'a str)> {
     let mut out: Vec<(usize, &'a str)> = Vec::new();
@@ -233,8 +234,8 @@ impl Doc {
     pub fn new() -> Self {
         Self {
             fonts: vec![
-                FontState::new(REGULAR, "Geist-Regular"),
-                FontState::new(BOLD, "Geist-SemiBold"),
+                FontState::new(REGULAR, "PlusJakartaSans-Regular"),
+                FontState::new(BOLD, "PlusJakartaSans-SemiBold"),
                 FontState::new(SINHALA, "NotoSansSinhala-Regular"),
                 FontState::new(TAMIL, "NotoSansTamil-Regular"),
             ],
@@ -285,7 +286,7 @@ impl Doc {
         for (fi, run) in runs(&self.fonts, &clean, f as usize) {
             let fs = &mut self.fonts[fi];
             if fi < 2 {
-                // Geist: one glyph per character, widths from the font.
+                // Jakarta: one glyph per character, widths from the font.
                 let mut hex = String::new();
                 let mut w = 0.0;
                 for c in run.chars() {

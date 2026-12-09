@@ -99,22 +99,24 @@ impl App {
         let st = self.data.stats(a, b, now);
         let target = self.data.target_secs(day);
         let absence = self.data.absence_on(day).cloned();
-        let mut tl: Vec<crate::brand::Tile> = Vec::new();
         {
-            tl.push(tile("Worked", &timefmt::hm(st.work), p.accent, None));
-            tl.push(tile("Breaks", &timefmt::hm(st.brk), p.brk, None));
+            use crate::brand::HeroChip;
+            let mut chips = vec![HeroChip { caption: "Breaks".into(), value: timefmt::hm(st.brk) }];
             let tgt = match &absence {
                 Some(a) => format!("{} · {}", timefmt::hm(target), a.kind.label()),
                 None => timefmt::hm(target),
             };
-            tl.push(tile("Target", &tgt, p.cyan, None));
-            let bal = st.work - target;
-            tl.push(tile("Balance", &timefmt::signed_hm(bal), p.violet, Some(if bal >= 0 { p.good } else { p.muted })));
+            chips.push(HeroChip { caption: "Target".into(), value: tgt });
+            chips.push(HeroChip { caption: "Balance".into(), value: timefmt::signed_hm(st.work - target) });
             if st.has_money() {
-                tl.push(tile("Earned", &self.money_by_currency(&st, |m| m.open + m.paid), p.good, None));
+                chips.push(HeroChip { caption: "Earned".into(), value: self.money_by_currency(&st, |m| m.open + m.paid) });
             }
+            let running = self.data.running().is_some_and(|e| e.kind == Kind::Work);
+            let caption = format!("Worked · {}", day.format("%A %-d %B"));
+            let note = if running { "● Recording" } else { "" };
+            let progress = (target > 0).then(|| st.work as f32 / target as f32);
+            crate::brand::hero(ui, &p, &caption, &timefmt::hm(st.work), note, progress, &chips);
         }
-        crate::brand::tiles(ui, &p, &tl);
         ui.add_space(18.0);
 
         // Entries of the day, including those crossing midnight.
@@ -143,17 +145,19 @@ impl App {
                 });
                 return;
             }
-            let mut prev_end: Option<i64> = None;
-            for e in &entries {
-                if let Some(pe) = prev_end {
-                    let gap = e.start - pe;
-                    if gap >= 5 * 60 {
-                        self.gap_row(ui, pe, e.start);
+            w::list_card(ui, |ui| {
+                let mut prev_end: Option<i64> = None;
+                for e in &entries {
+                    if let Some(pe) = prev_end {
+                        let gap = e.start - pe;
+                        if gap >= 5 * 60 {
+                            self.gap_row(ui, pe, e.start);
+                        }
                     }
+                    self.entry_row(ui, e, now);
+                    prev_end = Some(prev_end.map_or(e.end_or(now), |x: i64| x.max(e.end_or(now))));
                 }
-                self.entry_row(ui, e, now);
-                prev_end = Some(prev_end.map_or(e.end_or(now), |x: i64| x.max(e.end_or(now))));
-            }
+            });
             ui.add_space(30.0);
         });
     }
@@ -181,7 +185,9 @@ impl App {
             bar.left() + (h - h0) / (h1 - h0) * bar.width()
         };
         let pt = ui.painter();
-        pt.rect(bar, CornerRadius::same(8), p.surface, Stroke::new(1.0, p.line), egui::StrokeKind::Inside);
+        let dark = ui.visuals().dark_mode;
+        pt.add(theme::card_shadow(&p, dark).as_shape(bar, CornerRadius::same(14)));
+        pt.rect(bar, CornerRadius::same(14), p.surface, if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE }, egui::StrokeKind::Inside);
         // Hour ticks.
         let step = if h1 - h0 > 14.0 { 2 } else { 1 };
         let mut h = h0.ceil() as i32;
@@ -1351,9 +1357,9 @@ impl App {
                 let mut changed = false;
                 let mut logo_err: Option<String> = None;
                 let inv = &mut self.data.prefs.invoice;
-                egui::Grid::new("inv-prof").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+                egui::Grid::new("inv-prof").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
                     let ml = |ui: &mut Ui, v: &mut String, hint: &str| {
-                        ui.add(egui::TextEdit::multiline(v).hint_text(hint).desired_rows(2).desired_width(360.0).margin(egui::Margin::symmetric(10, 7))).changed()
+                        ui.add(egui::TextEdit::multiline(v).hint_text(hint).desired_rows(2).desired_width(360.0).margin(w::FIELD_MARGIN)).changed()
                     };
                     w::muted(ui, "Business name");
                     changed |= w::field(ui, &mut inv.business, "Your name or company", 360.0).changed();
@@ -1701,7 +1707,7 @@ impl App {
                         let _ = open::that_detached("https://console.cloud.google.com/apis/credentials");
                     }
                     ui.add_space(8.0);
-                    egui::Grid::new("drive-grid").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+                    egui::Grid::new("drive-grid").num_columns(2).spacing(vec2(18.0, 10.0)).show(ui, |ui| {
                         w::muted(ui, "Client ID");
                         let hint = if builtin { "Empty: use Mr.Timer's" } else { "123…apps.googleusercontent.com" };
                         if w::field(ui, &mut this.settings.drive.client_id, hint, 420.0).changed() {
@@ -1714,7 +1720,7 @@ impl App {
                                 egui::TextEdit::singleline(&mut this.settings.drive.client_secret)
                                     .password(true)
                                     .desired_width(420.0)
-                                    .margin(egui::Margin::symmetric(10, 7)),
+                                    .margin(w::FIELD_MARGIN),
                             )
                             .changed()
                         {
@@ -1952,7 +1958,7 @@ impl App {
             ui.add_space(10.0);
             ui.label(
                 RichText::new(
-                    "Built with Rust, egui and eframe, chrono, serde, ureq and rustls. Fonts: Geist and Archivo, \
+                    "Built with Rust, egui and eframe, chrono, serde, ureq and rustls. Fonts: Plus Jakarta Sans, Geist Mono, Noto Sans Sinhala and Tamil, and Archivo, \
                      under the SIL Open Font License.",
                 )
                 .color(p.muted),

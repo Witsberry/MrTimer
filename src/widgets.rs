@@ -22,6 +22,14 @@ pub enum Icon {
     Edit,
     Dot,
     Cross,
+    // Navigation.
+    Clock,
+    Grid,
+    Folder,
+    Calendar,
+    Chart,
+    Apps,
+    Gear,
 }
 
 pub fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
@@ -92,6 +100,48 @@ pub fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             p.line_segment([pt(4.0, 4.0), pt(12.0, 12.0)], s);
             p.line_segment([pt(12.0, 4.0), pt(4.0, 12.0)], s);
         }
+        Icon::Clock => {
+            p.circle_stroke(cn, 6.2 * u, s);
+            p.add(Shape::line(vec![pt(8.0, 4.6), pt(8.0, 8.0), pt(10.6, 9.6)], s));
+        }
+        Icon::Grid => {
+            let r = Rect::from_min_max(pt(2.0, 2.5), pt(14.0, 13.5));
+            p.rect_stroke(r, CornerRadius::same((2.5 * u) as u8), s, StrokeKind::Middle);
+            p.line_segment([pt(2.0, 6.3), pt(14.0, 6.3)], s);
+            p.line_segment([pt(6.5, 6.3), pt(6.5, 13.5)], s);
+        }
+        Icon::Folder => {
+            p.add(Shape::closed_line(
+                vec![pt(2.0, 4.0), pt(6.2, 4.0), pt(7.6, 5.6), pt(14.0, 5.6), pt(14.0, 13.0), pt(2.0, 13.0)],
+                s,
+            ));
+        }
+        Icon::Calendar => {
+            p.rect_stroke(Rect::from_min_max(pt(2.0, 3.5), pt(14.0, 13.8)), CornerRadius::same((2.5 * u) as u8), s, StrokeKind::Middle);
+            p.line_segment([pt(2.0, 6.8), pt(14.0, 6.8)], s);
+            p.line_segment([pt(5.5, 2.0), pt(5.5, 4.5)], s);
+            p.line_segment([pt(10.5, 2.0), pt(10.5, 4.5)], s);
+        }
+        Icon::Chart => {
+            let w = Stroke::new(2.0 * u.max(0.9), c);
+            p.line_segment([pt(4.0, 13.0), pt(4.0, 8.5)], w);
+            p.line_segment([pt(8.0, 13.0), pt(8.0, 3.5)], w);
+            p.line_segment([pt(12.0, 13.0), pt(12.0, 6.5)], w);
+        }
+        Icon::Apps => {
+            for (x, y) in [(2.5, 2.5), (9.0, 2.5), (2.5, 9.0), (9.0, 9.0)] {
+                p.rect_stroke(Rect::from_min_size(pt(x, y), egui::vec2(4.5 * u, 4.5 * u)), CornerRadius::same((1.5 * u) as u8), s, StrokeKind::Middle);
+            }
+        }
+        Icon::Gear => {
+            p.circle_stroke(cn, 2.3 * u, s);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::TAU / 8.0;
+                let (sn, cs) = a.sin_cos();
+                p.line_segment([cn + egui::vec2(cs, sn) * 4.6 * u, cn + egui::vec2(cs, sn) * 6.6 * u], Stroke::new(1.9 * u.max(0.9), c));
+            }
+            p.circle_stroke(cn, 4.6 * u, s);
+        }
     }
 }
 
@@ -114,11 +164,11 @@ pub fn button(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str) -> Respo
 
 pub fn button_sized(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str, min: Option<Vec2>) -> Response {
     let p = pal(ui.ctx());
-    let font = theme::fm(13.0);
+    let font = if matches!(kind, Kind::Primary | Kind::Rec) { theme::fb(13.0) } else { theme::fm(13.0) };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::WHITE);
     let icon_w = if icon.is_some() { 14.0 + if label.is_empty() { 0.0 } else { 7.0 } } else { 0.0 };
-    let pad = if label.is_empty() { 8.0 } else { 13.0 };
-    let mut size = vec2(galley.size().x + icon_w + pad * 2.0, 32.0);
+    let pad = if label.is_empty() { 10.0 } else { 16.0 };
+    let mut size = vec2(galley.size().x + icon_w + pad * 2.0, CONTROL_H);
     if let Some(m) = min {
         size = size.max(m);
     }
@@ -128,14 +178,20 @@ pub fn button_sized(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str, mi
         let hov = resp.hovered();
         let down = resp.is_pointer_button_down_on();
         let (bg, fg, stroke) = match kind {
-            Kind::Primary => (if hov { p.invert_bg.gamma_multiply(0.88) } else { p.invert_bg }, p.invert_fg, Stroke::NONE),
-            Kind::Rec => (if hov { theme::tint(p.rec, Color32::WHITE, 0.88) } else { p.rec }, Color32::WHITE, Stroke::NONE),
-            Kind::Subtle => (if hov { p.hover } else { p.raised }, p.text, Stroke::new(1.0, if hov { p.line_strong } else { p.line })),
-            Kind::Ghost => (if hov { p.hover } else { Color32::TRANSPARENT }, if hov { p.text } else { p.muted }, Stroke::NONE),
-            Kind::Danger => (if hov { p.bad.gamma_multiply(0.18) } else { Color32::TRANSPARENT }, p.bad, Stroke::NONE),
+            Kind::Primary => (if hov { p.accent_deep } else { p.accent }, p.on_accent, Stroke::NONE),
+            Kind::Rec => (if hov { p.accent_deep } else { p.rec }, p.on_accent, Stroke::NONE),
+            Kind::Subtle => (if hov { p.hover } else { p.raised }, p.text, Stroke::NONE),
+            Kind::Ghost => (if hov { p.raised } else { Color32::TRANSPARENT }, if hov { p.text } else { p.muted }, Stroke::NONE),
+            Kind::Danger => (if hov { p.bad.gamma_multiply(0.16) } else { Color32::TRANSPARENT }, p.bad, Stroke::NONE),
         };
-        let rr = if down { rect.shrink(0.5) } else { rect };
-        ui.painter().rect(rr, CornerRadius::same(R), bg, stroke, StrokeKind::Inside);
+        let rr = if down { rect.shrink(1.0) } else { rect };
+        let pill = CornerRadius::same((rr.height() / 2.0) as u8);
+        // The brand buttons glow softly, like Centme's primary action.
+        if matches!(kind, Kind::Primary | Kind::Rec) && ui.is_enabled() {
+            let glow = egui::epaint::Shadow { offset: [0, 4], blur: 14, spread: 0, color: p.accent.gamma_multiply(if hov { 0.42 } else { 0.30 }) };
+            ui.painter().add(glow.as_shape(rr, pill));
+        }
+        ui.painter().rect(rr, pill, bg, stroke, StrokeKind::Inside);
         let total = icon_w + galley.size().x;
         let mut x = rect.center().x - total / 2.0;
         if let Some(ic) = icon {
@@ -144,7 +200,7 @@ pub fn button_sized(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str, mi
         }
         ui.painter().galley_with_override_text_color(pos2(x, rect.center().y - galley.size().y / 2.0), galley, fg);
         if resp.has_focus() {
-            ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same(R + 2), Stroke::new(1.0, p.faint), StrokeKind::Outside);
+            ui.painter().rect_stroke(rect.expand(2.0), CornerRadius::same((rect.height() / 2.0 + 2.0) as u8), Stroke::new(1.5, p.accent.gamma_multiply(0.5)), StrokeKind::Outside);
         }
     }
     resp
@@ -152,10 +208,10 @@ pub fn button_sized(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str, mi
 
 pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
     let p = pal(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
     if resp.hovered() {
-        ui.painter().rect_filled(rect, CornerRadius::same(6), p.hover);
+        ui.painter().circle_filled(rect.center(), 16.0, if matches!(icon, Icon::Trash) { p.bad.gamma_multiply(0.14) } else { p.raised });
     }
     let c = match icon {
         Icon::Trash if resp.hovered() => p.bad,
@@ -174,27 +230,25 @@ pub fn project_label(ui: &mut Ui, color: Option<Color32>, name: &str, strong: bo
     let galley = ui.painter().layout_no_wrap(name.to_owned(), font, text_c);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 16.0, 20.0), Sense::hover());
     let c = color.unwrap_or(p.faint);
-    ui.painter().rect_filled(
-        Rect::from_center_size(pos2(rect.left() + 4.0, rect.center().y), vec2(8.0, 8.0)),
-        CornerRadius::same(2),
-        c,
-    );
+    ui.painter().circle_filled(pos2(rect.left() + 4.0, rect.center().y), 4.0, c);
     ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, text_c);
     resp
 }
 
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let p = pal(ui.ctx());
-    let (rect, mut resp) = ui.allocate_exact_size(vec2(34.0, 20.0), Sense::click());
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(40.0, 24.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let bg = if *on { p.text } else { p.line_strong };
-    ui.painter().rect_filled(rect, CornerRadius::same(10), bg);
-    let x = egui::lerp(rect.left() + 10.0..=rect.right() - 10.0, t);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 7.0, if *on { p.bg } else { p.text });
+    let bg = theme::tint(p.accent, p.line_strong, t);
+    ui.painter().rect_filled(rect, CornerRadius::same(12), bg);
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
+    let knob = pos2(x, rect.center().y);
+    ui.painter().circle_filled(knob + vec2(0.0, 1.0), 9.0, Color32::from_black_alpha(30));
+    ui.painter().circle_filled(knob, 9.0, Color32::WHITE);
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -204,21 +258,23 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &
     let mut changed = false;
     let font = theme::fm(12.5);
     let widths: Vec<f32> =
-        items.iter().map(|(_, l)| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), p.text).size().x + 22.0).collect();
-    let total: f32 = widths.iter().sum::<f32>() + 4.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(total, 30.0), Sense::hover());
-    ui.painter().rect(rect, CornerRadius::same(R), p.panel, Stroke::new(1.0, p.line), StrokeKind::Inside);
-    let mut x = rect.left() + 2.0;
+        items.iter().map(|(_, l)| ui.painter().layout_no_wrap((*l).to_owned(), font.clone(), p.text).size().x + 26.0).collect();
+    let total: f32 = widths.iter().sum::<f32>() + 8.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(total, 38.0), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(19), p.raised);
+    let mut x = rect.left() + 4.0;
     for ((v, l), w) in items.iter().zip(widths) {
-        let r = Rect::from_min_size(pos2(x, rect.top() + 2.0), vec2(w, rect.height() - 4.0));
+        let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), vec2(w, rect.height() - 8.0));
         let resp = ui.interact(r, ui.scope_id().with(("seg", l)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         let sel = *value == *v;
+        let pill = CornerRadius::same(15);
         if sel {
-            ui.painter().rect(r, CornerRadius::same(R - 2), p.raised, Stroke::new(1.0, p.line_strong), StrokeKind::Inside);
+            ui.painter().add(egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: p.accent.gamma_multiply(0.28) }.as_shape(r, pill));
+            ui.painter().rect_filled(r, pill, p.accent);
         } else if resp.hovered() {
-            ui.painter().rect_filled(r, CornerRadius::same(R - 2), p.hover);
+            ui.painter().rect_filled(r, pill, p.hover);
         }
-        ui.painter().text(r.center(), Align2::CENTER_CENTER, *l, font.clone(), if sel { p.text } else { p.muted });
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, *l, font.clone(), if sel { p.on_accent } else { p.muted });
         if resp.clicked() && !sel {
             *value = *v;
             changed = true;
@@ -231,18 +287,37 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &
 /// A labelled figure: small caption over a large number.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui.ctx());
+    let dark = ui.visuals().dark_mode;
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.line))
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(egui::Margin::same(16))
+        .stroke(if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE })
+        .shadow(theme::card_shadow(&p, dark))
+        .corner_radius(CornerRadius::same(theme::CARD_R))
+        .inner_margin(egui::Margin::same(18))
         .show(ui, add)
+        .inner
+}
+
+/// A card for a list of rows: the same floating surface, tighter padding.
+pub fn list_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let p = pal(ui.ctx());
+    let dark = ui.visuals().dark_mode;
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE })
+        .shadow(theme::card_shadow(&p, dark))
+        .corner_radius(CornerRadius::same(theme::CARD_R))
+        .inner_margin(egui::Margin::symmetric(8, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui)
+        })
         .inner
 }
 
 pub fn section_title(ui: &mut Ui, s: &str) {
     let p = pal(ui.ctx());
-    ui.label(egui::RichText::new(s.to_uppercase()).font(theme::fm(11.0)).color(p.faint).extra_letter_spacing(0.8));
+    ui.label(egui::RichText::new(s.to_uppercase()).font(theme::fb(11.0)).color(p.faint).extra_letter_spacing(1.0));
 }
 
 pub fn kbd(ui: &mut Ui, s: &str) {
@@ -261,6 +336,23 @@ pub fn hline(ui: &mut Ui) {
     ui.add_space(1.0);
 }
 
+/// Inner padding of every text field: 40 px tall with 13.5 px text.
+pub const FIELD_MARGIN: egui::Margin = egui::Margin::symmetric(14, 11);
+/// Height of buttons, pickers and single-line fields.
+pub const CONTROL_H: f32 = 40.0;
+
+/// A modal's card: roomy padding, generous rounding, a deep soft shadow.
+pub fn modal_frame(ctx: &egui::Context) -> egui::Frame {
+    let p = pal(ctx);
+    let dark = ctx.global_style().visuals.dark_mode;
+    egui::Frame::new()
+        .fill(p.surface)
+        .stroke(if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE })
+        .corner_radius(CornerRadius::same(24))
+        .inner_margin(egui::Margin::same(26))
+        .shadow(egui::epaint::Shadow { offset: [0, 20], blur: 56, spread: 0, color: Color32::from_black_alpha(if dark { 150 } else { 46 }) })
+}
+
 /// Text field with our own look (no default heavy frame).
 pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let p = pal(ui.ctx());
@@ -268,7 +360,7 @@ pub fn field(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response
         egui::TextEdit::singleline(text)
             .hint_text(egui::RichText::new(hint).color(p.faint))
             .desired_width(width)
-            .margin(egui::Margin::symmetric(10, 7))
+            .margin(FIELD_MARGIN)
             .font(theme::f(13.5)),
     )
 }
@@ -297,7 +389,7 @@ pub fn date_picker(ui: &mut Ui, salt: &str, date: &mut chrono::NaiveDate, monday
     use chrono::{Datelike, Duration, NaiveDate};
     let p = pal(ui.ctx());
     let label = date.format("%a %-d %b %Y").to_string();
-    let (rect, resp) = ui.allocate_exact_size(vec2(170.0, 32.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(178.0, CONTROL_H), Sense::click());
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let hov = resp.hovered();
     ui.painter().rect(

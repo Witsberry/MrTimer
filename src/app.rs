@@ -820,22 +820,12 @@ impl App {
             Some(pr) => (pr.name.clone(), Some(theme::project_color(pr.color))),
             None => ("No project".to_owned(), None),
         };
-        let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), egui::Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, w::CONTROL_H), egui::Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let hov = resp.hovered();
-        ui.painter().rect(
-            rect,
-            CornerRadius::same(theme::R),
-            if hov { p.hover } else { p.raised },
-            Stroke::new(1.0, if hov { p.line_strong } else { p.line }),
-            egui::StrokeKind::Inside,
-        );
+        ui.painter().rect_filled(rect, CornerRadius::same(theme::R), if hov { p.hover } else { p.raised });
         let c = color.unwrap_or(p.faint);
-        ui.painter().rect_filled(
-            egui::Rect::from_center_size(egui::pos2(rect.left() + 14.0, rect.center().y), vec2(8.0, 8.0)),
-            CornerRadius::same(2),
-            c,
-        );
+        ui.painter().circle_filled(egui::pos2(rect.left() + 16.0, rect.center().y), 4.5, c);
         let galley = ui.painter().layout(
             name,
             theme::fm(13.0),
@@ -851,7 +841,7 @@ impl App {
         } else {
             galley
         };
-        ui.painter().galley(egui::pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
+        ui.painter().galley(egui::pos2(rect.left() + 28.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
         w::paint_icon(
             ui.painter(),
             egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.center().y), vec2(10.0, 10.0)),
@@ -947,10 +937,13 @@ impl App {
         let p = pal(ui.ctx());
         let running = self.data.running().cloned();
         let now = now_s();
+        let dark = ui.visuals().dark_mode;
+        let rec = running.as_ref().map(|e| e.kind) == Some(Kind::Work);
         let frame = egui::Frame::new()
             .fill(p.surface)
-            .stroke(Stroke::new(1.0, if running.as_ref().map(|e| e.kind) == Some(Kind::Work) { p.rec.gamma_multiply(0.55) } else { p.line }))
-            .corner_radius(CornerRadius::same(12))
+            .stroke(if rec { Stroke::new(1.5, p.rec.gamma_multiply(0.6)) } else if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE })
+            .shadow(theme::card_shadow(&p, dark))
+            .corner_radius(CornerRadius::same(theme::CARD_R))
             .inner_margin(egui::Margin::symmetric(14, 12));
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1179,27 +1172,42 @@ impl App {
                 self.view = View::About;
             }
         });
-        ui.add_space(24.0);
+        ui.add_space(22.0);
+        // The primary action, as Centme's "+ New".
+        if w::button_sized(ui, w::Kind::Primary, Some(Icon::Plus), "New entry", Some(vec2(ui.available_width(), 44.0)))
+            .on_hover_text("Ctrl+N")
+            .clicked()
+        {
+            let day = if self.view == View::Day { self.day } else { model::today() };
+            self.open_new_entry(day, None, None);
+        }
+        ui.add_space(18.0);
         for (v, label, key) in View::ALL {
             let sel = self.view == v;
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), egui::Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if sel {
-                ui.painter().rect_filled(r, CornerRadius::same(8), theme::tint(p.accent, p.panel, 0.13));
-                ui.painter().rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(r.left() + 1.5, r.center().y), vec2(3.0, 16.0)),
-                    CornerRadius::same(2),
-                    p.accent,
-                );
+                ui.painter().rect_filled(r, CornerRadius::same(12), p.accent_soft);
             } else if resp.hovered() {
-                ui.painter().rect_filled(r, CornerRadius::same(8), p.hover.gamma_multiply(0.6));
+                ui.painter().rect_filled(r, CornerRadius::same(12), p.raised);
             }
+            let icon = match v {
+                View::Day => Icon::Clock,
+                View::Week => Icon::Grid,
+                View::Projects => Icon::Folder,
+                View::Calendar => Icon::Calendar,
+                View::Reports => Icon::Chart,
+                View::Apps => Icon::Apps,
+                _ => Icon::Gear,
+            };
+            let fg = if sel { p.accent } else { p.muted };
+            w::paint_icon(ui.painter(), egui::Rect::from_center_size(r.left_center() + vec2(22.0, 0.0), vec2(17.0, 17.0)), icon, fg);
             ui.painter().text(
-                r.left_center() + vec2(14.0, 0.0),
+                r.left_center() + vec2(42.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 label,
-                if sel { theme::fm(13.5) } else { theme::f(13.5) },
-                if sel { p.text } else { p.muted },
+                if sel { theme::fb(13.5) } else { theme::fm(13.5) },
+                if sel { p.accent } else { p.muted },
             );
             if resp.hovered() || sel {
                 ui.painter().text(r.right_center() - vec2(12.0, 0.0), egui::Align2::RIGHT_CENTER, key, theme::mono(11.0), p.faint);
@@ -1390,16 +1398,16 @@ impl App {
         let mut close = false;
         let mut save = false;
         let mut delete = false;
-        let resp = egui::Modal::new(egui::Id::unique("entry-modal")).backdrop_color(Color32::from_black_alpha(140)).show(ctx, |ui| {
+        let resp = egui::Modal::new(egui::Id::unique("entry-modal")).backdrop_color(Color32::from_black_alpha(140)).frame(w::modal_frame(ctx)).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new(if ed.id.is_some() { "Edit entry" } else { "New entry" }).font(theme::fb(17.0)));
+            ui.label(RichText::new(if ed.id.is_some() { "Edit entry" } else { "New entry" }).font(theme::fx(20.0)));
             ui.add_space(12.0);
             let mut kind = ed.kind;
             if w::segmented(ui, &mut kind, &[(Kind::Work, "Work"), (Kind::Break, "Break")]) {
                 ed.kind = kind;
             }
             ui.add_space(12.0);
-            egui::Grid::new("entry-grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+            egui::Grid::new("entry-grid").num_columns(2).spacing(vec2(18.0, 12.0)).show(ui, |ui| {
                 if ed.kind == Kind::Work {
                     w::muted(ui, "Project");
                     let cur = ed.project.clone();
@@ -1579,11 +1587,11 @@ impl App {
         let mut save = false;
         let mut delete = false;
         let mut multiline_focus = false;
-        let resp = egui::Modal::new(egui::Id::unique("project-modal")).backdrop_color(Color32::from_black_alpha(140)).show(ctx, |ui| {
+        let resp = egui::Modal::new(egui::Id::unique("project-modal")).backdrop_color(Color32::from_black_alpha(140)).frame(w::modal_frame(ctx)).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new(if ed.id.is_some() { "Edit project" } else { "New project" }).font(theme::fb(17.0)));
+            ui.label(RichText::new(if ed.id.is_some() { "Edit project" } else { "New project" }).font(theme::fx(20.0)));
             ui.add_space(14.0);
-            egui::Grid::new("proj-grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+            egui::Grid::new("proj-grid").num_columns(2).spacing(vec2(18.0, 12.0)).show(ui, |ui| {
                 w::muted(ui, "Name");
                 let r = w::field(ui, &mut ed.name, "Website redesign", 280.0);
                 if ed.id.is_none() && ed.name.is_empty() {
@@ -1630,7 +1638,7 @@ impl App {
                             .hint_text("Client address, email, tax ID (for invoices)")
                             .desired_rows(3)
                             .desired_width(280.0)
-                            .margin(egui::Margin::symmetric(10, 7)),
+                            .margin(w::FIELD_MARGIN),
                     );
                 multiline_focus = bt.has_focus();
                 ui.end_row();
@@ -1861,12 +1869,12 @@ impl eframe::App for App {
 
         {
             egui::Panel::left("nav")
-                .exact_size(212.0)
+                .exact_size(232.0)
                 .resizable(false)
-                .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(12, 0)).stroke(Stroke::new(1.0, p.line)))
+                .frame(egui::Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(16, 0)).stroke(Stroke::new(1.0, p.line)))
                 .show(ui, |ui| self.sidebar(ui));
             egui::CentralPanel::default()
-                .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 28, right: 28, top: 20, bottom: 0 }))
+                .frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin { left: 32, right: 32, top: 22, bottom: 0 }))
                 .show(ui, |ui| {
                     self.timer_bar(ui);
                     self.forgotten_banner(ui);
@@ -2298,22 +2306,25 @@ impl App {
         let p = pal(ctx);
         let monday = self.data.prefs.week_starts_monday;
         let (mut close, mut save, mut to_settings) = (false, false, false);
-        let resp = egui::Modal::new(egui::Id::unique("invoice-modal")).backdrop_color(Color32::from_black_alpha(140)).show(ctx, |ui| {
+        let resp = egui::Modal::new(egui::Id::unique("invoice-modal")).backdrop_color(Color32::from_black_alpha(140)).frame(w::modal_frame(ctx)).show(ctx, |ui| {
             ui.set_width(480.0);
-            ui.label(RichText::new("New invoice").font(theme::fb(17.0)));
+            ui.label(RichText::new("New invoice").font(theme::fx(20.0)));
             w::muted(ui, if pr.client.is_empty() { pr.name.clone() } else { format!("{} · {}", pr.name, pr.client) });
             ui.add_space(14.0);
-            egui::Grid::new("inv-grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+            // The form scrolls in short windows; the totals and buttons stay put.
+            let room = (ctx.content_rect().height() - 340.0).max(160.0);
+            egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+            egui::Grid::new("inv-grid").num_columns(2).spacing(vec2(18.0, 12.0)).show(ui, |ui| {
                 w::muted(ui, "Period");
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         let today = model::today();
                         let first = today.with_day(1).unwrap_or(today);
-                        if w::button(ui, w::Kind::Ghost, None, "This month").clicked() {
+                        if w::button(ui, w::Kind::Subtle, None, "This month").clicked() {
                             ed.opts.from = first;
                             ed.opts.to = today;
                         }
-                        if w::button(ui, w::Kind::Ghost, None, "Last month").clicked() {
+                        if w::button(ui, w::Kind::Subtle, None, "Last month").clicked() {
                             let last = first.pred_opt().unwrap_or(first);
                             ed.opts.from = last.with_day(1).unwrap_or(last);
                             ed.opts.to = last;
@@ -2342,7 +2353,7 @@ impl App {
                 w::date_picker(ui, "inv-due", &mut ed.opts.due, monday, None);
                 ui.end_row();
                 w::muted(ui, "Notes");
-                ui.add(egui::TextEdit::multiline(&mut ed.opts.notes).hint_text("Optional, printed on the invoice").desired_rows(2).desired_width(300.0).margin(egui::Margin::symmetric(10, 7)));
+                ui.add(egui::TextEdit::multiline(&mut ed.opts.notes).hint_text("Optional, printed on the invoice").desired_rows(2).desired_width(300.0).margin(w::FIELD_MARGIN));
                 ui.end_row();
                 w::muted(ui, "Mark as paid");
                 ui.horizontal(|ui| {
@@ -2350,6 +2361,7 @@ impl App {
                     w::muted(ui, "after saving, for the time on this invoice");
                 });
                 ui.end_row();
+            });
             });
             if ed.opts.to < ed.opts.from {
                 ed.opts.to = ed.opts.from;

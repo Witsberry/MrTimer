@@ -175,24 +175,21 @@ pub fn tiles(ui: &mut Ui, p: &Pal, items: &[Tile]) {
     let gap = 12.0;
     let n = items.len() as f32;
     let w = ((ui.available_width() - gap * (n - 1.0)) / n).max(110.0);
-    let h = if items.iter().any(|t| t.sub.is_some()) { 92.0 } else { 80.0 };
+    let h = if items.iter().any(|t| t.sub.is_some()) { 100.0 } else { 88.0 };
+    let dark = ui.visuals().dark_mode;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         for t in items {
             let (r, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
             let painter = ui.painter();
-            painter.rect(
-                r,
-                CornerRadius::same(12),
-                theme::tint(t.accent, p.surface, 0.07),
-                Stroke::new(1.0, theme::tint(t.accent, p.line, 0.22)),
-                StrokeKind::Inside,
-            );
-            // Accent chip.
-            let chip = Rect::from_min_size(r.min + vec2(14.0, 15.0), vec2(8.0, 8.0));
-            painter.rect_filled(chip.expand(3.0), CornerRadius::same(4), t.accent.gamma_multiply(0.22));
-            painter.rect_filled(chip, CornerRadius::same(2), t.accent);
-            painter.text(pos2(chip.right() + 10.0, chip.center().y), Align2::LEFT_CENTER, t.caption, theme::fm(12.0), p.muted);
+            let rad = CornerRadius::same(theme::CARD_R);
+            painter.add(theme::card_shadow(p, dark).as_shape(r, rad));
+            painter.rect(r, rad, p.surface, if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE }, StrokeKind::Inside);
+            // Accent chip: a soft disc with the colour at its heart.
+            let c = pos2(r.left() + 25.0, r.top() + 24.0);
+            painter.circle_filled(c, 11.0, theme::tint(t.accent, p.surface, 0.16));
+            painter.circle_filled(c, 4.0, t.accent);
+            painter.text(pos2(c.x + 18.0, c.y), Align2::LEFT_CENTER, t.caption, theme::fm(12.5), p.muted);
             // One line per currency; shrink long values to fit narrow tiles.
             let lines: Vec<&str> = t.value.split(" + ").collect();
             let room = w - 28.0;
@@ -209,10 +206,10 @@ pub fn tiles(ui: &mut Ui, p: &Pal, items: &[Tile]) {
                 size = (size * room / widest).max(11.0);
             }
             let lh = size * 1.15;
-            let top = r.top() + 50.0 - lh * (lines.len() as f32 - 1.0) / 2.0 + if lines.len() > 1 { 4.0 } else { 0.0 };
+            let top = r.top() + 58.0 - lh * (lines.len() as f32 - 1.0) / 2.0 + if lines.len() > 1 { 4.0 } else { 0.0 };
             for (i, l) in lines.iter().enumerate() {
                 painter.text(
-                    pos2(r.left() + 14.0, top + lh * i as f32),
+                    pos2(r.left() + 16.0, top + lh * i as f32),
                     Align2::LEFT_CENTER,
                     *l,
                     theme::mono(size),
@@ -220,10 +217,70 @@ pub fn tiles(ui: &mut Ui, p: &Pal, items: &[Tile]) {
                 );
             }
             if let Some(sub) = &t.sub {
-                painter.text(pos2(r.left() + 14.0, r.bottom() - 16.0), Align2::LEFT_CENTER, sub, theme::f(11.5), p.faint);
+                painter.text(pos2(r.left() + 16.0, r.bottom() - 16.0), Align2::LEFT_CENTER, sub, theme::f(11.5), p.faint);
             }
         }
     });
+}
+
+/// One figure inside the hero card.
+pub struct HeroChip {
+    pub caption: String,
+    pub value: String,
+}
+
+/// The brand card at the top of a screen: a coral gradient with the main
+/// figure large, and the supporting figures on frosted chips below it.
+pub fn hero(ui: &mut Ui, p: &Pal, caption: &str, value: &str, note: &str, progress: Option<f32>, chips: &[HeroChip]) {
+    let w = ui.available_width();
+    let h = if chips.is_empty() { 120.0 } else { 186.0 };
+    let (r, _) = ui.allocate_exact_size(vec2(w, h), egui::Sense::hover());
+    let painter = ui.painter();
+    let rad = 22.0;
+    painter.add(
+        egui::epaint::Shadow { offset: [0, 10], blur: 30, spread: 0, color: p.accent.gamma_multiply(0.30) }
+            .as_shape(r, CornerRadius::same(rad as u8)),
+    );
+    gradient_fill(painter, &rrect_points(r, rad), r.left_top(), r.right_bottom(), p.accent, p.accent_deep);
+    // A faint arc echoes the timer mark, kept inside the card.
+    let ring_c = pos2(r.right() - 70.0, r.top() + 40.0);
+    painter.with_clip_rect(r.shrink(2.0).intersect(painter.clip_rect())).circle_stroke(ring_c, 90.0, Stroke::new(26.0, Color32::from_white_alpha(14)));
+    let white = Color32::WHITE;
+    let soft = Color32::from_white_alpha(200);
+    painter.text(r.left_top() + vec2(22.0, 24.0), Align2::LEFT_CENTER, caption, theme::fm(13.0), soft);
+    painter.text(r.left_top() + vec2(20.0, 62.0), Align2::LEFT_CENTER, value, theme::mono(40.0), white);
+    if !note.is_empty() {
+        painter.text(r.right_top() + vec2(-22.0, 24.0), Align2::RIGHT_CENTER, note, theme::fm(12.5), soft);
+    }
+    if let Some(f) = progress {
+        let bar = Rect::from_min_size(r.right_top() + vec2(-182.0, 56.0), vec2(160.0, 8.0));
+        painter.rect_filled(bar, CornerRadius::same(4), Color32::from_white_alpha(46));
+        let fw = (bar.width() * f.clamp(0.0, 1.0)).max(if f > 0.0 { 8.0 } else { 0.0 });
+        painter.rect_filled(Rect::from_min_size(bar.min, vec2(fw, bar.height())), CornerRadius::same(4), white);
+        painter.text(bar.right_bottom() + vec2(0.0, 14.0), Align2::RIGHT_CENTER, format!("{:.0}% of target", f * 100.0), theme::f(11.5), soft);
+    }
+    if chips.is_empty() {
+        return;
+    }
+    let gap = 10.0;
+    let n = chips.len() as f32;
+    let cw = (r.width() - 40.0 - gap * (n - 1.0)) / n;
+    for (i, c) in chips.iter().enumerate() {
+        let cr = Rect::from_min_size(pos2(r.left() + 20.0 + (cw + gap) * i as f32, r.bottom() - 82.0), vec2(cw, 62.0));
+        painter.rect_filled(cr, CornerRadius::same(14), Color32::from_white_alpha(34));
+        painter.text(cr.left_top() + vec2(14.0, 19.0), Align2::LEFT_CENTER, &c.caption, theme::fm(11.5), soft);
+        // Several currencies: show the first and count the rest.
+        let mut parts = c.value.split(" + ");
+        let first = parts.next().unwrap_or_default();
+        let more = parts.count();
+        let v = if more > 0 { format!("{first} +{more}") } else { first.to_owned() };
+        let mut size = 19.0;
+        let vw = painter.layout_no_wrap(v.clone(), theme::mono(size), white).size().x;
+        if vw > cw - 26.0 {
+            size = (size * (cw - 26.0) / vw).max(11.0);
+        }
+        painter.text(cr.left_top() + vec2(14.0, 42.0), Align2::LEFT_CENTER, v, theme::mono(size), white);
+    }
 }
 
 /// Ease-out cubic.

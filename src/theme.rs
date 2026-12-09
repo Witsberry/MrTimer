@@ -1,8 +1,9 @@
 //! Visual system: tokens, fonts and egui style.
 //!
-//! Direction: an instrument with a pulse. Deep ink surfaces and hairline
-//! borders, the brand coral for "recording" and primary actions, and a small
-//! set of vivid signal colors that give each figure its own identity.
+//! Direction: the Witsberry app family (Centme's look) in Mr.Timer's own
+//! colour. Warm-tinted neutrals, white cards that float on a soft canvas,
+//! generous rounding, pill buttons and chips, Plus Jakarta Sans, and the
+//! brand coral for the primary action, selection and "recording".
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle,
@@ -31,7 +32,13 @@ pub struct Pal {
     pub invert_fg: Color32,
     /// Brand coral: primary actions, selection, focus.
     pub accent: Color32,
+    /// Darker end of the brand gradient.
+    pub accent_deep: Color32,
+    /// Brand tint for selected rows, nav items and chips.
+    pub accent_soft: Color32,
     pub on_accent: Color32,
+    /// Card shadow colour.
+    pub shadow: Color32,
     /// Signal colors for figures and tiles.
     pub cyan: Color32,
     pub violet: Color32,
@@ -39,63 +46,81 @@ pub struct Pal {
 }
 
 pub const DARK: Pal = Pal {
-    bg: Color32::from_rgb(12, 13, 17),
-    panel: Color32::from_rgb(16, 17, 22),
-    surface: Color32::from_rgb(21, 23, 29),
-    raised: Color32::from_rgb(29, 32, 39),
-    hover: Color32::from_rgb(36, 39, 48),
-    line: Color32::from_rgb(34, 37, 45),
-    line_strong: Color32::from_rgb(52, 56, 67),
-    text: Color32::from_rgb(237, 238, 242),
-    muted: Color32::from_rgb(146, 151, 164),
-    faint: Color32::from_rgb(94, 99, 112),
-    rec: Color32::from_rgb(255, 92, 57),
-    brk: Color32::from_rgb(242, 181, 68),
-    good: Color32::from_rgb(64, 214, 145),
-    warn: Color32::from_rgb(242, 181, 68),
-    bad: Color32::from_rgb(255, 99, 110),
-    invert_bg: Color32::from_rgb(240, 241, 244),
-    invert_fg: Color32::from_rgb(12, 13, 17),
-    accent: Color32::from_rgb(255, 92, 57),
+    bg: Color32::from_rgb(16, 13, 12),
+    panel: Color32::from_rgb(21, 17, 16),
+    surface: Color32::from_rgb(28, 23, 22),
+    raised: Color32::from_rgb(37, 31, 29),
+    hover: Color32::from_rgb(45, 38, 36),
+    line: Color32::from_rgb(47, 40, 38),
+    line_strong: Color32::from_rgb(64, 55, 52),
+    text: Color32::from_rgb(247, 242, 239),
+    muted: Color32::from_rgb(189, 178, 172),
+    faint: Color32::from_rgb(133, 122, 116),
+    rec: Color32::from_rgb(255, 106, 69),
+    brk: Color32::from_rgb(245, 181, 71),
+    good: Color32::from_rgb(60, 203, 147),
+    warn: Color32::from_rgb(245, 181, 71),
+    bad: Color32::from_rgb(255, 107, 110),
+    invert_bg: Color32::from_rgb(247, 242, 239),
+    invert_fg: Color32::from_rgb(16, 13, 12),
+    accent: Color32::from_rgb(255, 106, 69),
+    accent_deep: Color32::from_rgb(226, 54, 42),
+    accent_soft: Color32::from_rgb(58, 32, 26),
     on_accent: Color32::from_rgb(255, 255, 255),
-    cyan: Color32::from_rgb(56, 200, 240),
-    violet: Color32::from_rgb(156, 124, 255),
-    pink: Color32::from_rgb(255, 102, 170),
+    shadow: Color32::from_black_alpha(90),
+    cyan: Color32::from_rgb(95, 203, 240),
+    violet: Color32::from_rgb(180, 166, 255),
+    pink: Color32::from_rgb(240, 122, 187),
 };
 
 pub const LIGHT: Pal = Pal {
-    bg: Color32::from_rgb(247, 247, 245),
-    panel: Color32::from_rgb(241, 241, 238),
+    bg: Color32::from_rgb(247, 244, 242),
+    panel: Color32::from_rgb(255, 255, 255),
     surface: Color32::from_rgb(255, 255, 255),
-    raised: Color32::from_rgb(244, 244, 241),
-    hover: Color32::from_rgb(236, 236, 232),
-    line: Color32::from_rgb(228, 228, 223),
-    line_strong: Color32::from_rgb(208, 208, 202),
-    text: Color32::from_rgb(22, 23, 26),
-    muted: Color32::from_rgb(104, 108, 116),
-    faint: Color32::from_rgb(160, 163, 170),
-    rec: Color32::from_rgb(232, 72, 38),
-    brk: Color32::from_rgb(196, 140, 30),
-    good: Color32::from_rgb(30, 150, 90),
-    warn: Color32::from_rgb(196, 140, 30),
-    bad: Color32::from_rgb(210, 60, 60),
-    invert_bg: Color32::from_rgb(22, 23, 26),
-    invert_fg: Color32::from_rgb(247, 247, 245),
-    accent: Color32::from_rgb(240, 74, 40),
+    raised: Color32::from_rgb(243, 239, 236),
+    hover: Color32::from_rgb(237, 232, 228),
+    line: Color32::from_rgb(236, 230, 226),
+    line_strong: Color32::from_rgb(221, 213, 208),
+    text: Color32::from_rgb(29, 22, 19),
+    muted: Color32::from_rgb(110, 98, 92),
+    faint: Color32::from_rgb(163, 151, 143),
+    rec: Color32::from_rgb(238, 72, 38),
+    brk: Color32::from_rgb(214, 140, 18),
+    good: Color32::from_rgb(17, 155, 104),
+    warn: Color32::from_rgb(214, 140, 18),
+    bad: Color32::from_rgb(226, 69, 75),
+    invert_bg: Color32::from_rgb(29, 22, 19),
+    invert_fg: Color32::from_rgb(247, 244, 242),
+    accent: Color32::from_rgb(240, 78, 42),
+    accent_deep: Color32::from_rgb(208, 45, 30),
+    accent_soft: Color32::from_rgb(253, 235, 228),
     on_accent: Color32::from_rgb(255, 255, 255),
-    cyan: Color32::from_rgb(8, 145, 190),
-    violet: Color32::from_rgb(112, 76, 230),
-    pink: Color32::from_rgb(220, 50, 130),
+    shadow: Color32::from_rgba_premultiplied(30, 16, 10, 22),
+    cyan: Color32::from_rgb(54, 160, 214),
+    violet: Color32::from_rgb(107, 63, 231),
+    pink: Color32::from_rgb(226, 85, 159),
 };
 
 pub fn pal(ctx: &egui::Context) -> Pal {
     if ctx.global_style().visuals.dark_mode { DARK } else { LIGHT }
 }
 
-pub const R: u8 = 8;
+/// Controls (fields, small buttons).
+pub const R: u8 = 12;
+/// Cards and panels.
+pub const CARD_R: u8 = 18;
+
+/// The soft lift under cards; nothing in dark mode, where cards stand out
+/// by their lighter surface instead.
+pub fn card_shadow(p: &Pal, dark: bool) -> Shadow {
+    if dark { Shadow::NONE } else { Shadow { offset: [0, 4], blur: 18, spread: 0, color: p.shadow } }
+}
 
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
+}
+pub fn bold() -> FontFamily {
+    FontFamily::Name("bold".into())
 }
 pub fn medium() -> FontFamily {
     FontFamily::Name("medium".into())
@@ -109,6 +134,10 @@ pub fn fm(size: f32) -> FontId {
 }
 pub fn fb(size: f32) -> FontId {
     FontId::new(size, semibold())
+}
+/// Display weight for hero figures and titles.
+pub fn fx(size: f32) -> FontId {
+    FontId::new(size, bold())
 }
 pub fn witsberry(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("witsberry".into()))
@@ -140,9 +169,12 @@ pub fn install_fonts(ctx: &egui::Context) {
     let mut add = |name: &str, bytes: &'static [u8]| {
         defs.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
     };
-    add("geist", include_bytes!("../assets/fonts/Geist-Regular.ttf"));
-    add("geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"));
-    add("geist-semibold", include_bytes!("../assets/fonts/Geist-SemiBold.ttf"));
+    // Plus Jakarta Sans, the Witsberry app family's typeface (cut down to
+    // Latin, punctuation and currency signs). Timers stay in Geist Mono.
+    add("jakarta", crate::pdf::REGULAR);
+    add("jakarta-medium", include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf"));
+    add("jakarta-semibold", crate::pdf::BOLD);
+    add("jakarta-bold", include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"));
     add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Medium.ttf"));
     // Witsberry's wordmark face, cut down to basic Latin (12 KB).
     add("archivo-wb", include_bytes!("../assets/fonts/Archivo-Witsberry.ttf"));
@@ -159,9 +191,10 @@ pub fn install_fonts(ctx: &egui::Context) {
         v.extend(fallback.clone());
         v
     };
-    defs.families.insert(FontFamily::Proportional, fam("geist"));
-    defs.families.insert(medium(), fam("geist-medium"));
-    defs.families.insert(semibold(), fam("geist-semibold"));
+    defs.families.insert(FontFamily::Proportional, fam("jakarta"));
+    defs.families.insert(medium(), fam("jakarta-medium"));
+    defs.families.insert(semibold(), fam("jakarta-semibold"));
+    defs.families.insert(bold(), fam("jakarta-bold"));
     defs.families.insert(FontFamily::Monospace, fam("geist-mono"));
     defs.families.insert(FontFamily::Name("witsberry".into()), vec!["archivo-wb".into()]);
     ctx.set_fonts(defs);
@@ -175,36 +208,37 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
             (TextStyle::Small, f(11.5)),
             (TextStyle::Body, f(13.5)),
             (TextStyle::Button, fm(13.0)),
-            (TextStyle::Heading, fb(20.0)),
+            (TextStyle::Heading, fx(22.0)),
             (TextStyle::Monospace, mono(13.0)),
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
-        s.spacing.interact_size = egui::vec2(28.0, 30.0);
-        s.spacing.window_margin = Margin::same(16);
-        s.spacing.menu_margin = Margin::same(6);
+        s.spacing.button_padding = egui::vec2(14.0, 7.0);
+        s.spacing.interact_size = egui::vec2(30.0, 34.0);
+        s.spacing.window_margin = Margin::same(22);
+        s.spacing.menu_margin = Margin::same(8);
         s.spacing.combo_height = 320.0;
         s.spacing.scroll.bar_width = 6.0;
         s.spacing.scroll.floating = true;
-        s.animation_time = 0.12;
+        s.animation_time = 0.16;
 
         let v = &mut s.visuals;
         v.dark_mode = dark;
         v.override_text_color = None;
         v.panel_fill = p.bg;
         v.window_fill = p.surface;
-        v.window_stroke = Stroke::new(1.0, p.line_strong);
-        v.window_corner_radius = CornerRadius::same(12);
-        v.menu_corner_radius = CornerRadius::same(10);
-        v.window_shadow = Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(if dark { 120 } else { 40 }) };
-        v.popup_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if dark { 110 } else { 30 }) };
-        v.extreme_bg_color = p.surface;
-        v.text_edit_bg_color = Some(p.surface);
-        v.faint_bg_color = p.panel;
+        v.window_stroke = if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE };
+        v.window_corner_radius = CornerRadius::same(22);
+        v.menu_corner_radius = CornerRadius::same(14);
+        v.window_shadow = Shadow { offset: [0, 18], blur: 48, spread: 0, color: Color32::from_black_alpha(if dark { 140 } else { 38 }) };
+        v.popup_shadow = Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if dark { 120 } else { 28 }) };
+        v.extreme_bg_color = p.raised;
+        v.text_edit_bg_color = Some(p.raised);
+        v.faint_bg_color = p.raised;
         v.hyperlink_color = p.accent;
-        v.selection.bg_fill = p.accent.gamma_multiply(0.35);
-        v.selection.stroke = Stroke::new(1.0, p.accent);
+        v.selection.bg_fill = p.accent.gamma_multiply(0.30);
+        // Focused fields get a coral ring.
+        v.selection.stroke = Stroke::new(1.5, p.accent);
         v.warn_fg_color = p.warn;
         v.error_fg_color = p.bad;
         v.button_frame = true;
@@ -220,7 +254,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
 
         w.inactive.bg_fill = p.raised;
         w.inactive.weak_bg_fill = p.raised;
-        w.inactive.bg_stroke = Stroke::new(1.0, p.line);
+        w.inactive.bg_stroke = Stroke::new(1.0, Color32::TRANSPARENT);
         w.inactive.fg_stroke = Stroke::new(1.0, p.text);
         w.inactive.corner_radius = r;
         w.inactive.expansion = 0.0;
@@ -228,6 +262,7 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         w.hovered.bg_fill = p.hover;
         w.hovered.weak_bg_fill = p.hover;
         w.hovered.bg_stroke = Stroke::new(1.0, p.line_strong);
+        w.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
         w.hovered.fg_stroke = Stroke::new(1.0, p.text);
         w.hovered.corner_radius = r;
         w.hovered.expansion = 0.0;

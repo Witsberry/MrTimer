@@ -223,6 +223,7 @@ Data folder: `~/.local/share/mrtimer` (Linux), `%APPDATA%\mrtimer` (Windows),
 
 ## License
 
-MIT. © Witsberry Ltd. Geist fonts © Vercel, Archivo © Omnibus-Type and Noto Sans Sinhala / Tamil
-© Google, SIL Open Font License (`assets/fonts/OFL.txt`, `assets/fonts/OFL-Archivo.txt`,
+MIT. © Witsberry Ltd. Plus Jakarta Sans © The Plus Jakarta Sans Project Authors, Geist Mono © Vercel,
+Archivo © Omnibus-Type and Noto Sans Sinhala / Tamil © Google, SIL Open Font License
+(`assets/fonts/OFL-PlusJakartaSans.txt`, `assets/fonts/OFL.txt`, `assets/fonts/OFL-Archivo.txt`,
 `assets/fonts/OFL-Noto.txt`).
