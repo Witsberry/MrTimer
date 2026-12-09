@@ -1,2 +1,4 @@
 /target
 *.ppm
+# Built-in Google client for local builds (see build.rs).
+google-client.env

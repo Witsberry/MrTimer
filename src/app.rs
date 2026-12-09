@@ -6,7 +6,7 @@ use crate::sync;
 use crate::theme::{self, pal};
 use crate::timefmt;
 use crate::widgets::{self as w, Icon};
-use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike};
+use chrono::{Duration, NaiveDate, NaiveTime, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, RichText, Stroke, Ui, vec2};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -2112,6 +2112,7 @@ impl App {
                 "projects" => self.view = View::Projects,
                 "project" => self.proj_open = self.data.live_projects().next().map(|p| p.id.clone()),
                 "invoice" => {
+                    use chrono::Datelike;
                     self.view = View::Projects;
                     let id = self.data.live_projects().find(|p| p.rate > 0.0).map(|p| p.id.clone());
                     self.proj_open = id.clone();

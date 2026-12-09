@@ -102,7 +102,7 @@ Google account in the browser. Do the same on every device with the same account
 
 Release builds carry Mr.Timer's own Google client, taken from the GitHub Actions secrets
 `MRTIMER_GOOGLE_CLIENT_ID` and `MRTIMER_GOOGLE_CLIENT_SECRET` at build time. For a local build, export the same two
-variables before `cargo build`. A build without them, or anyone who prefers their own Google Cloud project, can paste
+variables before `cargo build`, or put them in `google-client.env` (ignored by git) as `NAME=value` lines. A build without them, or anyone who prefers their own Google Cloud project, can paste
 a Desktop-app OAuth client under **Use your own Google Cloud client (advanced)**.
 
 ## Linux on Wayland
@@ -163,5 +163,6 @@ Data folder: `~/.local/share/mrtimer` (Linux), `%APPDATA%\mrtimer` (Windows),
 
 ## License
 
-MIT. © Witsberry Ltd. Geist fonts © Vercel and Archivo © Omnibus-Type, SIL Open Font License
-(`assets/fonts/OFL.txt`, `assets/fonts/OFL-Archivo.txt`).
+MIT. © Witsberry Ltd. Geist fonts © Vercel, Archivo © Omnibus-Type and Noto Sans Sinhala / Tamil
+© Google, SIL Open Font License (`assets/fonts/OFL.txt`, `assets/fonts/OFL-Archivo.txt`,
+`assets/fonts/OFL-Noto.txt`).

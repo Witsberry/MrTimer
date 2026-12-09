@@ -148,7 +148,10 @@ pub fn has_builtin_client() -> bool {
 /// Tokens must be refreshed with the client that issued them, and this keeps
 /// that true as long as the user does not change the fields while connected.
 fn client(a: &DriveAuth) -> Option<(String, String)> {
-    if !a.client_id.trim().is_empty() {
+    // The built-in client typed in by hand (or saved before it was built
+    // in): use the built-in secret, which stays current when it is rotated.
+    let own_is_builtin = has_builtin_client() && a.client_id.trim() == BUILTIN_ID.unwrap_or_default().trim();
+    if !a.client_id.trim().is_empty() && !own_is_builtin {
         return Some((a.client_id.trim().to_owned(), a.client_secret.trim().to_owned()));
     }
     has_builtin_client().then(|| (BUILTIN_ID.unwrap_or_default().trim().to_owned(), BUILTIN_SECRET.unwrap_or_default().trim().to_owned()))
