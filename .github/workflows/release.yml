@@ -39,6 +39,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --target ${{ matrix.target }}
       - run: cargo build --release --target ${{ matrix.target }}
+        env:
+          # Mr.Timer's Google sign-in client, so users connect Drive in one
+          # click. Builds without these secrets ask for the user's own client.
+          MRTIMER_GOOGLE_CLIENT_ID: ${{ secrets.MRTIMER_GOOGLE_CLIENT_ID }}
+          MRTIMER_GOOGLE_CLIENT_SECRET: ${{ secrets.MRTIMER_GOOGLE_CLIENT_SECRET }}
       # Asset names are what the in-app updater looks for:
       # mrtimer-<target>[.exe] and mrtimer-<target>[.exe].sha256
       - name: Package

@@ -2092,6 +2092,10 @@ impl App {
                     self.report_range = crate::views::Range::ThisMonth
                 }
                 "settings" => self.view = View::Settings,
+                "settings-tall" => {
+                    self.view = View::Settings;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1120.0, 2600.0)));
+                }
                 "apps" => self.view = View::Apps,
                 "about" => self.view = View::About,
                 "about-tall" => {

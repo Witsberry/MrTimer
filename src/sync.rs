@@ -132,11 +132,31 @@ fn email_from_id_token(t: &str) -> Option<String> {
     v.get("email")?.as_str().map(str::to_owned)
 }
 
+/// Mr.Timer's own Google client, baked in at build time from CI secrets
+/// (`MRTIMER_GOOGLE_CLIENT_ID`, `MRTIMER_GOOGLE_CLIENT_SECRET`). For an
+/// installed app Google treats the secret as public; it identifies the app,
+/// it does not grant access. Builds without it ask for the user's own client.
+const BUILTIN_ID: Option<&str> = option_env!("MRTIMER_GOOGLE_CLIENT_ID");
+const BUILTIN_SECRET: Option<&str> = option_env!("MRTIMER_GOOGLE_CLIENT_SECRET");
+
+/// True when this build can connect without any setup.
+pub fn has_builtin_client() -> bool {
+    BUILTIN_ID.is_some_and(|s| !s.trim().is_empty())
+}
+
+/// The client to use: the user's own if they entered one, else the built-in.
+/// Tokens must be refreshed with the client that issued them, and this keeps
+/// that true as long as the user does not change the fields while connected.
+fn client(a: &DriveAuth) -> Option<(String, String)> {
+    if !a.client_id.trim().is_empty() {
+        return Some((a.client_id.trim().to_owned(), a.client_secret.trim().to_owned()));
+    }
+    has_builtin_client().then(|| (BUILTIN_ID.unwrap_or_default().trim().to_owned(), BUILTIN_SECRET.unwrap_or_default().trim().to_owned()))
+}
+
 /// Blocking: opens the browser, waits for the redirect, exchanges the code.
 pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
-    if auth.client_id.trim().is_empty() {
-        return Err("Enter your OAuth client ID first".into());
-    }
+    let (client_id, client_secret) = client(&auth).ok_or("Enter your OAuth client ID first")?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let redirect = format!("http://127.0.0.1:{port}");
@@ -146,7 +166,7 @@ pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
     let url = format!(
         "{AUTH_URL}?response_type=code&client_id={}&redirect_uri={}&scope={}&code_challenge={challenge}\
          &code_challenge_method=S256&state={state}&access_type=offline&prompt=consent",
-        enc(auth.client_id.trim()),
+        enc(&client_id),
         enc(&redirect),
         enc(SCOPE)
     );
@@ -219,12 +239,12 @@ pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
 
     let mut form = vec![
         ("code", code.as_str()),
-        ("client_id", auth.client_id.trim()),
+        ("client_id", client_id.as_str()),
         ("code_verifier", verifier.as_str()),
         ("grant_type", "authorization_code"),
         ("redirect_uri", redirect.as_str()),
     ];
-    let secret = auth.client_secret.trim().to_owned();
+    let secret = client_secret;
     if !secret.is_empty() {
         form.push(("client_secret", secret.as_str()));
     }
@@ -251,13 +271,14 @@ fn ensure_token(a: &mut DriveAuth) -> Result<(), String> {
     if a.refresh_token.is_empty() {
         return Err("Not connected to Google Drive".into());
     }
+    let (client_id, client_secret) = client(a).ok_or("No Google client configured")?;
     let mut form = vec![
-        ("client_id", a.client_id.trim().to_owned()),
+        ("client_id", client_id),
         ("refresh_token", a.refresh_token.clone()),
         ("grant_type", "refresh_token".to_owned()),
     ];
-    if !a.client_secret.trim().is_empty() {
-        form.push(("client_secret", a.client_secret.trim().to_owned()));
+    if !client_secret.is_empty() {
+        form.push(("client_secret", client_secret));
     }
     let body = match read_body(agent().post(TOKEN_URL).send_form(form).map_err(|e| e.to_string())?) {
         Ok(b) => b,

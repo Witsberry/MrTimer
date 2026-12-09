@@ -1489,7 +1489,8 @@ impl App {
                 w::muted(
                     ui,
                     "A .mrtimer file holds all projects, entries, absences and preferences. Restoring merges it in: \
-                     nothing you have is deleted, and where both copies have a record the latest edit wins. \
+                     nothing you have is removed, the latest edit of each record wins, and entries deleted since \
+                     the backup come back. \
                      A backup is taken automatically each day the app opens or closes (last 14 kept here).",
                 );
                 if self.drive_connected() {
@@ -1584,47 +1585,60 @@ impl App {
                      every 10 minutes and when it closes.",
                 );
                 ui.add_space(10.0);
-                ui.label(RichText::new("One-time setup").font(theme::fm(13.5)));
-                ui.add_space(2.0);
-                for (i, s) in [
-                    "Open Google Cloud Console, create a project and enable the Google Drive API.",
-                    "Under Google Auth Platform, configure the consent screen (External, add yourself as a test user).",
-                    "Create an OAuth client ID of type “Desktop app”. Paste its ID and secret below.",
-                    "Under Audience, press “Publish app”. In Testing mode Google ends sign-ins after 7 days; published, you stay signed in.",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("{}.", i + 1)).font(theme::mono(12.5)).color(p.faint));
-                        w::muted(ui, *s);
-                    });
-                }
-                ui.add_space(4.0);
-                if ui.link("console.cloud.google.com/apis/credentials").clicked() {
-                    let _ = open::that_detached("https://console.cloud.google.com/apis/credentials");
-                }
-                ui.add_space(10.0);
-                egui::Grid::new("drive-grid").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-                    w::muted(ui, "Client ID");
-                    if w::field(ui, &mut self.settings.drive.client_id, "123…apps.googleusercontent.com", 420.0).changed() {
-                        self.touch_settings();
-                    }
-                    ui.end_row();
-                    w::muted(ui, "Client secret");
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.settings.drive.client_secret)
-                                .password(true)
-                                .desired_width(420.0)
-                                .margin(egui::Margin::symmetric(10, 7)),
-                        )
-                        .changed()
+                let builtin = crate::sync::has_builtin_client();
+                let own = |this: &mut Self, ui: &mut Ui| {
+                    for (i, s) in [
+                        "Open Google Cloud Console, create a project and enable the Google Drive API.",
+                        "Under Google Auth Platform, configure the consent screen (External).",
+                        "Create an OAuth client ID of type “Desktop app”. Paste its ID and secret below.",
+                        "Under Audience, press “Publish app”. In Testing mode Google ends sign-ins after 7 days.",
+                    ]
+                    .iter()
+                    .enumerate()
                     {
-                        self.touch_settings();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(format!("{}.", i + 1)).font(theme::mono(12.5)).color(p.faint));
+                            w::muted(ui, *s);
+                        });
                     }
-                    ui.end_row();
-                });
+                    ui.add_space(4.0);
+                    if ui.link("console.cloud.google.com/apis/credentials").clicked() {
+                        let _ = open::that_detached("https://console.cloud.google.com/apis/credentials");
+                    }
+                    ui.add_space(8.0);
+                    egui::Grid::new("drive-grid").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+                        w::muted(ui, "Client ID");
+                        let hint = if builtin { "Empty: use Mr.Timer's" } else { "123…apps.googleusercontent.com" };
+                        if w::field(ui, &mut this.settings.drive.client_id, hint, 420.0).changed() {
+                            this.touch_settings();
+                        }
+                        ui.end_row();
+                        w::muted(ui, "Client secret");
+                        if ui
+                            .add(
+                                egui::TextEdit::singleline(&mut this.settings.drive.client_secret)
+                                    .password(true)
+                                    .desired_width(420.0)
+                                    .margin(egui::Margin::symmetric(10, 7)),
+                            )
+                            .changed()
+                        {
+                            this.touch_settings();
+                        }
+                        ui.end_row();
+                    });
+                };
+                if builtin {
+                    // Ready to go: one click. Own client only for those who want it.
+                    egui::CollapsingHeader::new(RichText::new("Use your own Google Cloud client (advanced)").font(theme::f(12.5)).color(p.muted))
+                        .id_salt("own-client")
+                        .default_open(!self.settings.drive.client_id.trim().is_empty())
+                        .show(ui, |ui| own(self, ui));
+                } else {
+                    ui.label(RichText::new("One-time setup").font(theme::fm(13.5)));
+                    ui.add_space(2.0);
+                    own(self, ui);
+                }
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     let label = if self.sync_busy { "Waiting for browser…" } else { "Connect Google Drive" };

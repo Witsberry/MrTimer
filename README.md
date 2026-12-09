@@ -84,7 +84,7 @@ automatically on first start.
 
 **`.mrtimer` backup files** hold all projects, entries, absences and preferences in one self-contained SQLite file
 (app usage is never included). Settings → Backups exports and restores them; restoring merges, so nothing you
-have is deleted and the latest edit of each record wins. Double-clicking a `.mrtimer` file, or
+have is removed, the latest edit of each record wins, and entries deleted since the backup come back. Double-clicking a `.mrtimer` file, or
 `mrtimer restore FILE.mrtimer`, does the same. A local backup is written each day the app opens or closes, last
 14 kept, in the `backups` folder next to the database.
 
@@ -94,14 +94,13 @@ never your other documents. Each device keeps working offline; sync runs when th
 10 minutes and when it closes. Older versions synced through a hidden app folder; that data is merged in on the first
 sync, and you are asked to reconnect once to grant folder access.
 
-One-time setup, because the app talks to Google with credentials you own:
+Connecting takes one click: Settings → Google Drive sync → **Connect Google Drive**, then sign in with your
+Google account in the browser. Do the same on every device with the same account.
 
-1. In [Google Cloud Console](https://console.cloud.google.com/), create a project and enable the **Google Drive API**.
-2. Configure the OAuth consent screen (External; add your Google account as a test user).
-3. Create an **OAuth client ID** of type **Desktop app**.
-4. In mrtimer → Settings → Google Drive sync, paste the client ID and secret and press **Connect**.
-
-Repeat step 4 on every device with the same client ID. Sync runs on launch, after changes, every 10 minutes and on quit.
+Release builds carry Mr.Timer's own Google client, taken from the GitHub Actions secrets
+`MRTIMER_GOOGLE_CLIENT_ID` and `MRTIMER_GOOGLE_CLIENT_SECRET` at build time. For a local build, export the same two
+variables before `cargo build`. A build without them, or anyone who prefers their own Google Cloud project, can paste
+a Desktop-app OAuth client under **Use your own Google Cloud client (advanced)**.
 
 ## Linux on Wayland
 
