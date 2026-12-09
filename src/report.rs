@@ -36,7 +36,7 @@ pub fn html(d: &Data, a: i64, b: i64, title: &str, h24: bool) -> String {
             esc(&e.note),
             timefmt::hm(secs),
             match p {
-                Some(p) if amt > 0.0 => timefmt::money(amt, d.currency_of(p)),
+                Some(p) if amt > 0.0 => esc(&timefmt::money(amt, d.currency_of(p))),
                 _ => String::new(),
             }
         );
@@ -55,7 +55,7 @@ pub fn html(d: &Data, a: i64, b: i64, title: &str, h24: bool) -> String {
             esc(&p.map(|p| p.client.clone()).unwrap_or_default()),
             timefmt::hm(*secs),
             match p {
-                Some(p) if amt > 0.0 => timefmt::money(amt, d.currency_of(p)),
+                Some(p) if amt > 0.0 => esc(&timefmt::money(amt, d.currency_of(p))),
                 _ => String::new(),
             }
         );

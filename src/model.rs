@@ -8,6 +8,17 @@ use std::collections::HashMap;
 
 pub type Id = String;
 
+/// A currency is a short symbol or code (€, LKR, CHF). Strip anything that
+/// could break HTML, XML or CSV output and cap the length.
+pub fn clean_currency(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | '&' | '"' | '\'' | '=' | '`'))
+        .take(8)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
 pub fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
 }
@@ -170,12 +181,22 @@ pub const PALETTE: [[u8; 3]; 12] = [
     [110, 120, 255], // indigo
 ];
 
-fn merge_vec<T: Clone>(a: &mut Vec<T>, b: &[T], id: impl Fn(&T) -> &str, upd: impl Fn(&T) -> i64) {
+/// Does `x` win over `cur`? Newer stamp wins; on a tie the larger
+/// serialized form wins, so every device picks the same copy.
+fn wins<T: Serialize>(x: &T, cur: &T, upd: &impl Fn(&T) -> i64) -> bool {
+    match upd(x).cmp(&upd(cur)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => serde_json::to_string(x).ok() > serde_json::to_string(cur).ok(),
+    }
+}
+
+fn merge_vec<T: Clone + Serialize>(a: &mut Vec<T>, b: &[T], id: impl Fn(&T) -> &str, upd: impl Fn(&T) -> i64) {
     let mut idx: HashMap<String, usize> = a.iter().enumerate().map(|(i, x)| (id(x).to_owned(), i)).collect();
     for x in b {
         match idx.get(id(x)) {
             Some(&i) => {
-                if upd(x) > upd(&a[i]) {
+                if wins(x, &a[i], &upd) {
                     a[i] = x.clone();
                 }
             }
@@ -190,18 +211,98 @@ fn merge_vec<T: Clone>(a: &mut Vec<T>, b: &[T], id: impl Fn(&T) -> &str, upd: im
 impl Data {
     /// Merge `other` into `self`. Commutative and idempotent per record.
     pub fn merge(&mut self, other: &Data) {
+        // A stamp from the future (wrong clock, crafted file) would beat every
+        // later edit forever; treat it as "now".
+        let mut other = other.clone();
+        other.clamp_future(now_ms() + 5 * 60_000);
         merge_vec(&mut self.projects, &other.projects, |x| &x.id, |x| x.updated);
         merge_vec(&mut self.entries, &other.entries, |x| &x.id, |x| x.updated);
         merge_vec(&mut self.absences, &other.absences, |x| &x.id, |x| x.updated);
-        if other.prefs.updated > self.prefs.updated {
+        if wins(&other.prefs, &self.prefs, &|p: &Prefs| p.updated) {
             self.prefs = other.prefs.clone();
         }
         self.normalize();
     }
 
+    /// Caps every `updated` stamp at `max`.
+    pub fn clamp_future(&mut self, max: i64) {
+        let now = now_ms();
+        let fix = |u: &mut i64| {
+            if *u > max {
+                *u = now;
+            }
+        };
+        self.projects.iter_mut().for_each(|x| fix(&mut x.updated));
+        self.entries.iter_mut().for_each(|x| fix(&mut x.updated));
+        self.absences.iter_mut().for_each(|x| fix(&mut x.updated));
+        fix(&mut self.prefs.updated);
+    }
+
+    /// Restore from a backup: merge, then bring back records the backup has
+    /// but that were deleted here since. Returns how many came back.
+    pub fn restore_from(&mut self, backup: &Data) -> usize {
+        self.merge(backup);
+        let now = now_ms();
+        let mut n = 0;
+        for b in backup.projects.iter().filter(|x| !x.deleted) {
+            if let Some(p) = self.projects.iter_mut().find(|p| p.id == b.id && p.deleted) {
+                *p = b.clone();
+                p.updated = now;
+                n += 1;
+            }
+        }
+        for b in backup.entries.iter().filter(|x| !x.deleted) {
+            if let Some(e) = self.entries.iter_mut().find(|e| e.id == b.id && e.deleted) {
+                *e = b.clone();
+                e.updated = now;
+                n += 1;
+            }
+        }
+        self.normalize();
+        n
+    }
+
     /// Only one timer may run. If a merge produced two, close the older one
     /// where the newer one began.
     pub fn normalize(&mut self) {
+        for p in &mut self.projects {
+            let c = clean_currency(&p.currency);
+            if c != p.currency {
+                p.currency = c;
+            }
+            if !p.rate.is_finite() || p.rate < 0.0 {
+                p.rate = 0.0;
+            }
+        }
+        {
+            let c = clean_currency(&self.prefs.currency);
+            if c != self.prefs.currency {
+                self.prefs.currency = c;
+            }
+        }
+        // One absence per day: two devices may each have set one. Keep the
+        // newest (ties: larger id), tombstone the rest. Every device ends
+        // with the same choice.
+        let mut by_day: HashMap<NaiveDate, usize> = HashMap::new();
+        let now = now_ms();
+        for i in 0..self.absences.len() {
+            if self.absences[i].deleted {
+                continue;
+            }
+            let d = self.absences[i].date;
+            match by_day.get(&d).copied() {
+                None => {
+                    by_day.insert(d, i);
+                }
+                Some(j) => {
+                    let (a, b) = (&self.absences[i], &self.absences[j]);
+                    let (keep, drop) = if (a.updated, &a.id) > (b.updated, &b.id) { (i, j) } else { (j, i) };
+                    self.absences[drop].deleted = true;
+                    self.absences[drop].updated = now;
+                    by_day.insert(d, keep);
+                }
+            }
+        }
         let mut running: Vec<usize> =
             (0..self.entries.len()).filter(|&i| !self.entries[i].deleted && self.entries[i].end.is_none()).collect();
         if running.len() > 1 {
@@ -278,8 +379,13 @@ impl Data {
             e.end = Some(at.max(e.start));
             e.updated = now_ms();
         }
-        // Drop zero-length accidental clicks.
-        self.entries.retain(|e| !(e.end == Some(e.start) && e.note.is_empty()));
+        // Drop zero-length accidental clicks. Tombstone rather than remove,
+        // so a copy already synced while running does not come back.
+        let now = now_ms();
+        for e in self.entries.iter_mut().filter(|e| !e.deleted && e.end == Some(e.start) && e.note.is_empty()) {
+            e.deleted = true;
+            e.updated = now;
+        }
     }
 
     pub fn start(&mut self, kind: Kind, project: Option<Id>, note: String, at: i64) {
@@ -506,5 +612,48 @@ mod tests {
         let d = NaiveDate::from_ymd_opt(2026, 1, 15).unwrap();
         assert_eq!(add_months(d, -1), NaiveDate::from_ymd_opt(2025, 12, 1).unwrap());
         assert_eq!(add_months(d, 12), NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
+    }
+
+    #[test]
+    fn merge_ties_converge_and_future_stamps_are_clamped() {
+        let mut a = Data::default();
+        let pid = a.add_project("P");
+        let mut b = a.clone();
+        a.project_mut(&pid).unwrap().name = "From A".into();
+        b.project_mut(&pid).unwrap().name = "From B".into();
+        let t = now_ms();
+        a.project_mut(&pid).unwrap().updated = t;
+        b.project_mut(&pid).unwrap().updated = t;
+        let (mut x, mut y) = (a.clone(), b.clone());
+        x.merge(&b);
+        y.merge(&a);
+        assert_eq!(x.project(&Some(pid.clone())).unwrap().name, y.project(&Some(pid.clone())).unwrap().name);
+
+        let mut evil = a.clone();
+        evil.project_mut(&pid).unwrap().updated = i64::MAX;
+        let mut mine = a.clone();
+        mine.merge(&evil);
+        assert!(mine.projects.iter().all(|p| p.updated < i64::MAX));
+    }
+
+    #[test]
+    fn restore_brings_back_deleted_entries() {
+        let mut d = Data::default();
+        d.start(Kind::Work, None, "note".into(), 1_000);
+        d.stop(2_000);
+        let backup = d.clone();
+        let id = d.entries[0].id.clone();
+        d.entry_mut(&id).unwrap().deleted = true;
+        d.entry_mut(&id).unwrap().updated = now_ms() + 1;
+        assert_eq!(d.live_entries().count(), 0);
+        assert_eq!(d.restore_from(&backup), 1);
+        assert_eq!(d.live_entries().count(), 1);
+    }
+
+    #[test]
+    fn currency_is_cleaned() {
+        assert!(!clean_currency("<img src=x onerror=1>").contains(['<', '>', '=']));
+        assert_eq!(clean_currency(" € "), "€");
+        assert_eq!(clean_currency("=1+1"), "1+1");
     }
 }

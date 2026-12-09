@@ -8,6 +8,11 @@ use std::path::Path;
 const HEADER: [&str; 12] =
     ["date", "start", "end", "hours", "project", "client", "type", "note", "rate", "currency", "amount", "paid"];
 
+/// Text that a spreadsheet would run as a formula gets a leading `'`.
+fn cell(s: &str) -> String {
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_owned() }
+}
+
 pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize, String> {
     let mut w = csv::Writer::from_path(path).map_err(|e| e.to_string())?;
     w.write_record(HEADER).map_err(|e| e.to_string())?;
@@ -26,19 +31,19 @@ pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize,
         let amount = if e.kind == Kind::Work { hours * rate } else { 0.0 };
         w.write_record([
             s.format("%Y-%m-%d").to_string(),
-            s.format("%H:%M").to_string(),
+            s.format("%H:%M:%S").to_string(),
             if en.date_naive() != s.date_naive() {
-                en.format("%Y-%m-%d %H:%M").to_string()
+                en.format("%Y-%m-%d %H:%M:%S").to_string()
             } else {
-                en.format("%H:%M").to_string()
+                en.format("%H:%M:%S").to_string()
             },
             format!("{hours:.2}"),
-            p.map(|p| p.name.clone()).unwrap_or_default(),
-            p.map(|p| p.client.clone()).unwrap_or_default(),
+            cell(&p.map(|p| p.name.clone()).unwrap_or_default()),
+            cell(&p.map(|p| p.client.clone()).unwrap_or_default()),
             if e.kind == Kind::Work { "work" } else { "break" }.into(),
-            e.note.clone(),
+            cell(&e.note),
             format!("{rate:.2}"),
-            p.map(|p| d.currency_of(p).to_owned()).unwrap_or_default(),
+            cell(&p.map(|p| d.currency_of(p).to_owned()).unwrap_or_default()),
             format!("{amount:.2}"),
             if e.paid { "yes" } else { "no" }.into(),
         ])
@@ -63,9 +68,36 @@ fn col(headers: &csv::StringRecord, names: &[&str]) -> Option<usize> {
     })
 }
 
-fn parse_date(s: &str) -> Option<NaiveDate> {
+/// Day-first or month-first for slash dates, decided once per file.
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    DayFirst,
+    MonthFirst,
+}
+
+/// Looks at every slash date in the column: a first part over 12 means
+/// day-first, a second part over 12 means month-first. Day-first otherwise.
+fn detect_order(values: &[String]) -> Order {
+    for v in values {
+        let parts: Vec<&str> = v.trim().split('/').collect();
+        if parts.len() == 3 && parts[0].len() <= 2 {
+            let a: u32 = parts[0].parse().unwrap_or(0);
+            let b: u32 = parts[1].parse().unwrap_or(0);
+            if a > 12 {
+                return Order::DayFirst;
+            }
+            if b > 12 {
+                return Order::MonthFirst;
+            }
+        }
+    }
+    Order::DayFirst
+}
+
+fn parse_date(s: &str, order: Order) -> Option<NaiveDate> {
     let s = s.trim();
-    for f in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%d.%m.%Y", "%Y/%m/%d"] {
+    let slash = if order == Order::DayFirst { "%d/%m/%Y" } else { "%m/%d/%Y" };
+    for f in ["%Y-%m-%d", slash, "%d.%m.%Y", "%Y/%m/%d"] {
         if let Ok(d) = NaiveDate::parse_from_str(s, f) {
             return Some(d);
         }
@@ -84,17 +116,39 @@ fn parse_dt(s: &str, base: Option<NaiveDate>) -> Option<i64> {
     }
     for f in ["%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M"] {
         if let Ok(t) = NaiveDateTime::parse_from_str(s, f) {
-            return Some(local_ts(t.date(), t.hour(), t.minute()));
+            return Some(local_ts(t.date(), t.hour(), t.minute()) + t.second() as i64);
         }
     }
     let t: NaiveTime = NaiveTime::parse_from_str(s, "%H:%M:%S").ok().or_else(|| crate::timefmt::parse_time(s))?;
     let d = base?;
-    Some(local_ts(d, t.hour(), t.minute()))
+    Some(local_ts(d, t.hour(), t.minute()) + t.second() as i64)
+}
+
+/// Longest single entry an import accepts.
+const MAX_SECS: i64 = 7 * 24 * 3600;
+
+/// Duration cell: decimal hours ("13.5"), "1:30", "01:30:00", "1h30", "90m".
+fn parse_dur(s: &str) -> Option<i64> {
+    let s = s.trim();
+    let secs = if let Ok(h) = s.parse::<f64>() {
+        if !h.is_finite() || h < 0.0 {
+            return None;
+        }
+        (h * 3600.0).round() as i64
+    } else if let [h, m, sec] = s.split(':').collect::<Vec<_>>()[..] {
+        h.trim().parse::<i64>().ok()? * 3600 + m.trim().parse::<i64>().ok()? * 60 + sec.trim().parse::<i64>().ok()?
+    } else {
+        crate::timefmt::parse_duration(s)?
+    };
+    (0..=MAX_SECS).contains(&secs).then_some(secs)
 }
 
 pub fn import(d: &mut Data, path: &Path) -> Result<ImportReport, String> {
     let mut r = csv::ReaderBuilder::new().flexible(true).from_path(path).map_err(|e| e.to_string())?;
-    let h = r.headers().map_err(|e| e.to_string())?.clone();
+    // Excel on Windows saves CSV as Windows-1252: read bytes, decode lossily.
+    let to_rec = |b: &csv::ByteRecord| b.iter().map(|f| String::from_utf8_lossy(f).into_owned()).collect::<csv::StringRecord>();
+    let h = to_rec(r.byte_headers().map_err(|e| e.to_string())?);
+    let rows: Vec<Option<csv::StringRecord>> = r.byte_records().map(|x| x.ok().map(|b| to_rec(&b))).collect();
     let c_date = col(&h, &["date", "start date", "day"]);
     let c_end_date = col(&h, &["end date"]);
     let c_start = col(&h, &["start", "start time", "started at", "from"]);
@@ -113,32 +167,40 @@ pub fn import(d: &mut Data, path: &Path) -> Result<ImportReport, String> {
 
     let mut rep = ImportReport { added: 0, skipped_dupes: 0, bad_rows: 0, new_projects: 0 };
     let get = |rec: &csv::StringRecord, c: Option<usize>| c.and_then(|i| rec.get(i)).unwrap_or("").trim().to_string();
+    let order = detect_order(&rows.iter().flatten().map(|r| get(r, c_date)).collect::<Vec<_>>());
+    // Existing entries, to the minute, for fast duplicate checks.
+    let mut seen: std::collections::HashSet<(i64, i64, Option<String>)> = d
+        .live_entries()
+        .filter_map(|e| e.end.map(|end| (e.start / 60, end / 60, e.project.clone())))
+        .collect();
 
-    for rec in r.records() {
-        let Ok(rec) = rec else {
+    for rec in rows {
+        let Some(rec) = rec else {
             rep.bad_rows += 1;
             continue;
         };
-        let date = parse_date(&get(&rec, c_date));
+        let date = parse_date(&get(&rec, c_date), order);
         let start = parse_dt(&get(&rec, c_start), date).or_else(|| date.map(|d| local_ts(d, 9, 0)));
         let Some(start) = start else {
             rep.bad_rows += 1;
             continue;
         };
-        let end_base = parse_date(&get(&rec, c_end_date)).or(date);
+        let explicit_end_date = parse_date(&get(&rec, c_end_date), order);
+        let end_base = explicit_end_date.or(date);
         let mut end = parse_dt(&get(&rec, c_end), end_base);
         if end.is_none() {
-            let dur = get(&rec, c_dur);
-            end = crate::timefmt::parse_duration(&dur)
-                .or_else(|| dur.parse::<f64>().ok().map(|h| (h * 3600.0) as i64))
-                .map(|s| start + s);
+            end = parse_dur(&get(&rec, c_dur)).map(|s| start + s);
         }
         let Some(mut end) = end else {
             rep.bad_rows += 1;
             continue;
         };
-        if end < start {
+        if end < start && explicit_end_date.is_none() {
             end += Duration::days(1).num_seconds(); // crossed midnight
+        }
+        if end < start || end - start > MAX_SECS {
+            rep.bad_rows += 1;
+            continue;
         }
 
         let kind = if get(&rec, c_kind).to_lowercase().starts_with("break") { Kind::Break } else { Kind::Work };
@@ -150,8 +212,8 @@ pub fn import(d: &mut Data, path: &Path) -> Result<ImportReport, String> {
         } else {
             let id = d.add_project(&pname);
             let client = get(&rec, c_client);
-            let rate = get(&rec, c_rate).parse::<f64>().unwrap_or(0.0);
-            let cur = get(&rec, c_cur);
+            let rate = get(&rec, c_rate).replace(',', "").parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0);
+            let cur = model::clean_currency(&get(&rec, c_cur));
             let default = d.prefs.currency.clone();
             if let Some(p) = d.project_mut(&id) {
                 p.client = client;
@@ -164,7 +226,7 @@ pub fn import(d: &mut Data, path: &Path) -> Result<ImportReport, String> {
             Some(id)
         };
 
-        if d.live_entries().any(|e| e.start == start && e.end == Some(end) && e.project == project) {
+        if !seen.insert((start / 60, end / 60, project.clone())) {
             rep.skipped_dupes += 1;
             continue;
         }
@@ -244,5 +306,17 @@ mod tests {
         assert_eq!(rep.added, 1);
         assert_eq!(d.entries[0].secs(0), 3 * 3600 + 15 * 60);
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn hours_and_formulas() {
+        assert_eq!(super::parse_dur("13.5"), Some(48_600));
+        assert_eq!(super::parse_dur("01:30:00"), Some(5_400));
+        assert_eq!(super::parse_dur("inf"), None);
+        assert_eq!(super::parse_dur("-5"), None);
+        assert_eq!(super::cell("=HYPERLINK(1)"), "'=HYPERLINK(1)");
+        assert_eq!(super::cell("plain"), "plain");
+        assert!(super::detect_order(&["03/14/2026".into()]) == super::Order::MonthFirst);
+        assert!(super::detect_order(&["14/03/2026".into()]) == super::Order::DayFirst);
     }
 }

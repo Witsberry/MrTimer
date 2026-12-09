@@ -45,7 +45,7 @@ pub fn money(v: f64, cur: &str) -> String {
         }
         grouped.push(c);
     }
-    format!("{}{cur}{grouped}.{:02}", if neg { "-" } else { "" }, cents % 100)
+    format!("{}{cur}{grouped}.{:02}", if neg && cents > 0 { "-" } else { "" }, cents % 100)
 }
 
 /// Accepts `9`, `930`, `0930`, `9:30`, `9.30`, `9h30`, `2pm`, `2:15 pm`, `14:05`.
@@ -84,24 +84,31 @@ pub fn parse_time(s: &str) -> Option<NaiveTime> {
 }
 
 /// Accepts `1:30`, `1h30`, `1h 30m`, `90m`, `1.5`, `1.5h`, `45` (minutes if > 12).
+/// Never negative, never more than 1000 hours, so callers can add the
+/// result to a timestamp without overflow.
 pub fn parse_duration(s: &str) -> Option<i64> {
-    let s = s.trim().to_lowercase().replace(' ', "");
-    if s.is_empty() {
+    const MAX: f64 = 1000.0 * 3600.0;
+    let s = s.trim().to_lowercase().replace(' ', "").replace(',', ".");
+    if s.is_empty() || s.starts_with('-') {
         return None;
     }
-    if let Some((h, m)) = s.split_once(':') {
-        return Some(h.parse::<i64>().ok()? * 3600 + m.parse::<i64>().ok()? * 60);
-    }
-    if let Some((h, rest)) = s.split_once('h') {
-        let m = rest.trim_end_matches('m');
-        let m = if m.is_empty() { 0.0 } else { m.parse::<f64>().ok()? };
-        return Some((h.parse::<f64>().ok()? * 3600.0 + m * 60.0) as i64);
-    }
-    if let Some(m) = s.strip_suffix('m') {
-        return Some((m.parse::<f64>().ok()? * 60.0) as i64);
-    }
-    let v: f64 = s.parse().ok()?;
-    Some(if v > 12.0 { (v * 60.0) as i64 } else { (v * 3600.0) as i64 })
+    let num = |x: &str| x.parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
+    let secs = if let Some((h, m)) = s.split_once(':') {
+        let (m, sec) = match m.split_once(':') {
+            Some((m, sec)) => (m, num(sec).filter(|v| *v < 60.0)?),
+            None => (m, 0.0),
+        };
+        num(h)?.trunc() * 3600.0 + num(m).filter(|v| *v < 60.0)?.trunc() * 60.0 + sec.trunc()
+    } else if let Some((h, rest)) = s.split_once('h') {
+        let m = rest.trim_end_matches("in").trim_end_matches('m');
+        num(h)? * 3600.0 + if m.is_empty() { 0.0 } else { num(m)? * 60.0 }
+    } else if let Some(m) = s.strip_suffix("min").or_else(|| s.strip_suffix('m')) {
+        num(m)? * 60.0
+    } else {
+        let v = num(&s)?;
+        if v > 12.0 { v * 60.0 } else { v * 3600.0 }
+    };
+    (secs <= MAX).then_some(secs.round() as i64)
 }
 
 #[cfg(test)]
@@ -143,5 +150,18 @@ mod tests {
         assert_eq!(human(5400), "1h 30m");
         assert_eq!(money(1234567.891, "$"), "$1,234,567.89");
         assert_eq!(signed_hm(-1800), "−0:30");
+    }
+
+    #[test]
+    fn durations_are_bounded() {
+        assert_eq!(parse_duration("1:30"), Some(5400));
+        assert_eq!(parse_duration("01:30:00"), Some(5400));
+        assert_eq!(parse_duration("1,5"), Some(5400));
+        assert_eq!(parse_duration("90min"), Some(5400));
+        for bad in ["inf", "NaN", "1e16", "-1h", "-5", "1:75", "1:-30", "9999999999999999:0", "1001h"] {
+            assert_eq!(parse_duration(bad), None, "{bad}");
+        }
+        assert_eq!(money(-0.001, "$"), "$0.00");
+        assert_eq!(money(-5.0, "€"), "-€5.00");
     }
 }

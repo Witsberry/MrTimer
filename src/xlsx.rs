@@ -12,8 +12,10 @@ enum Cell {
 }
 
 fn esc(s: &str) -> String {
+    // Valid XML only, and Excel's 32,767-character cell limit.
     s.chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .filter(|c| (!c.is_control() || *c == '\n' || *c == '\t') && !matches!(c, '\u{FFFE}' | '\u{FFFF}'))
+        .take(32_000)
         .collect::<String>()
         .replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -47,7 +49,8 @@ fn sheet(rows: &[Vec<Cell>], widths: &[f32]) -> String {
             let style = if r == 0 { r#" s="1""# } else { "" };
             match cell {
                 Cell::S(s) => x += &format!(r#"<c r="{rf}" t="inlineStr"{style}><is><t xml:space="preserve">{}</t></is></c>"#, esc(s)),
-                Cell::N(n) => x += &format!(r#"<c r="{rf}"{style}><v>{n}</v></c>"#),
+                Cell::N(n) if n.is_finite() => x += &format!(r#"<c r="{rf}"{style}><v>{n}</v></c>"#),
+                Cell::N(_) => x += &format!(r#"<c r="{rf}"{style}/>"#),
             }
         }
         x += "</row>";

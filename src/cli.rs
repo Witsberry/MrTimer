@@ -191,8 +191,7 @@ fn restore(f: &str) -> i32 {
     match crate::db::read_backup(std::path::Path::new(f)) {
         Ok(b) => edit(|d| {
             let before = d.live_entries().count();
-            d.merge(&b);
-            d.normalize();
+            d.restore_from(&b);
             Ok(format!("Restored {f}: {} new entries", d.live_entries().count().saturating_sub(before)))
         }),
         Err(e) => fail(&e),
