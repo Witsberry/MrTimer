@@ -144,6 +144,17 @@ pub fn has_builtin_client() -> bool {
     BUILTIN_ID.is_some_and(|s| !s.trim().is_empty())
 }
 
+/// Clears a saved client that is the built-in one. True if it changed.
+pub fn forget_builtin_copy(a: &mut DriveAuth) -> bool {
+    let id = BUILTIN_ID.unwrap_or_default().trim();
+    if has_builtin_client() && a.client_id.trim() == id {
+        a.client_id.clear();
+        a.client_secret.clear();
+        return true;
+    }
+    false
+}
+
 /// The client to use: the user's own if they entered one, else the built-in.
 /// Tokens must be refreshed with the client that issued them, and this keeps
 /// that true as long as the user does not change the fields while connected.

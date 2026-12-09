@@ -187,7 +187,10 @@ impl App {
             X11_FORCED.store(true, Ordering::Relaxed);
         }
         let data = store::load_data();
-        let settings = store::load_settings();
+        let mut settings = store::load_settings();
+        // A copy of the built-in client saved from a manual setup: forget it,
+        // so the settings show one-click connect and rotated secrets apply.
+        let forgot_client = sync::forget_builtin_copy(&mut settings.drive);
         theme::install_fonts(&cc.egui_ctx);
         theme::apply(&cc.egui_ctx, settings.theme == Theme::Dark);
         cc.egui_ctx.set_zoom_factor(settings.ui_scale.clamp(0.75, 2.0));
@@ -269,6 +272,9 @@ impl App {
                 waited: 0,
             }),
         };
+        if forgot_client {
+            app.touch_settings();
+        }
 
         app.mini = app.settings.mini_open;
         // Daily local backup, taken on open (and again on close).
