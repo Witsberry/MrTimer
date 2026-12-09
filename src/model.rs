@@ -49,6 +49,9 @@ pub struct Project {
     /// Empty: the default currency from preferences.
     #[serde(default)]
     pub currency: String,
+    /// Billing details for invoices: client's address, email, tax ID.
+    #[serde(default)]
+    pub bill_to: String,
     #[serde(default)]
     pub archived: bool,
     pub updated: i64,
@@ -138,7 +141,55 @@ pub struct Prefs {
     pub vacation_days: f32,
     /// ISO country code for public holiday import, e.g. "DE".
     pub country: String,
+    /// Business details printed on invoices.
+    pub invoice: InvoiceProfile,
     pub updated: i64,
+}
+
+/// The sender side of an invoice. Synced with the other preferences, so
+/// every device numbers invoices from the same sequence.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct InvoiceProfile {
+    pub business: String,
+    /// Address, one item per line.
+    pub address: String,
+    pub email: String,
+    pub phone: String,
+    pub tax_id: String,
+    /// Bank or payment instructions.
+    pub payment: String,
+    /// Printed at the bottom of every invoice.
+    pub footer: String,
+    pub prefix: String,
+    pub next_number: u32,
+    /// Days until due.
+    pub terms_days: u32,
+    pub tax_label: String,
+    /// Percent, 0 = no tax line.
+    pub tax_rate: f64,
+    /// PNG or JPEG, base64. Small: the file picker refuses big images.
+    pub logo: String,
+}
+
+impl Default for InvoiceProfile {
+    fn default() -> Self {
+        Self {
+            business: String::new(),
+            address: String::new(),
+            email: String::new(),
+            phone: String::new(),
+            tax_id: String::new(),
+            payment: String::new(),
+            footer: "Thank you for your business.".into(),
+            prefix: "INV-".into(),
+            next_number: 1,
+            terms_days: 14,
+            tax_label: "Tax".into(),
+            tax_rate: 0.0,
+            logo: String::new(),
+        }
+    }
 }
 
 impl Default for Prefs {
@@ -149,6 +200,7 @@ impl Default for Prefs {
             week_starts_monday: true,
             vacation_days: 25.0,
             country: String::new(),
+            invoice: InvoiceProfile::default(),
             updated: 0,
         }
     }
@@ -364,6 +416,7 @@ impl Data {
             color: PALETTE[used % PALETTE.len()],
             rate: 0.0,
             currency: String::new(),
+            bill_to: String::new(),
             archived: false,
             updated: now_ms(),
             deleted: false,
