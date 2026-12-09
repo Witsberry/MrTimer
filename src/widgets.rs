@@ -401,3 +401,33 @@ pub fn date_picker(ui: &mut Ui, salt: &str, date: &mut chrono::NaiveDate, monday
     }
     changed
 }
+
+/// A compact paid switch: a small toggle and the word "Paid" / "Unpaid".
+/// Painted into `rect` (about 84x22) so it fits inside table rows.
+/// Returns true when clicked.
+pub fn paid_switch(ui: &mut Ui, rect: Rect, id: egui::Id, paid: bool) -> bool {
+    let p = pal(ui.ctx());
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(if paid { "Paid · click to mark unpaid" } else { "Unpaid · click to mark paid" });
+    let hov = resp.hovered();
+    let t = ui.ctx().animate_bool_responsive(id, paid);
+    let bg = if paid { theme::tint(p.good, p.surface, 0.16) } else if hov { p.hover } else { Color32::TRANSPARENT };
+    let border = if paid { p.good.gamma_multiply(0.5) } else { p.line_strong };
+    ui.painter().rect(rect, CornerRadius::same(11), bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    // Mini toggle.
+    let tr = Rect::from_center_size(pos2(rect.left() + 17.0, rect.center().y), vec2(20.0, 12.0));
+    let track = egui::lerp(egui::Rgba::from(p.line_strong)..=egui::Rgba::from(p.good), t);
+    ui.painter().rect_filled(tr, CornerRadius::same(6), Color32::from(track));
+    let kx = egui::lerp(tr.left() + 6.0..=tr.right() - 6.0, t);
+    ui.painter().circle_filled(pos2(kx, tr.center().y), 4.2, if paid { p.surface } else { p.text });
+    ui.painter().text(
+        pos2(tr.right() + 7.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        if paid { "Paid" } else { "Unpaid" },
+        theme::fm(11.5),
+        if paid { p.good } else { p.muted },
+    );
+    resp.clicked()
+}

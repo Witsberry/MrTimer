@@ -110,8 +110,8 @@ impl App {
             tl.push(tile("Target", &tgt, p.cyan, None));
             let bal = st.work - target;
             tl.push(tile("Balance", &timefmt::signed_hm(bal), p.violet, Some(if bal >= 0 { p.good } else { p.muted })));
-            if st.open + st.paid > 0.0 {
-                tl.push(tile("Earned", &self.money(st.open + st.paid), p.good, None));
+            if st.has_money() {
+                tl.push(tile("Earned", &self.money_by_currency(&st, |m| m.open + m.paid), p.good, None));
             }
         }
         crate::brand::tiles(ui, &p, &tl);
@@ -307,7 +307,7 @@ impl App {
         let name_w = name_g.size().x;
         pt.galley(pos2(x + 16.0, y - name_g.size().y / 2.0), name_g, p.text);
         if !e.note.is_empty() {
-            let max_w = (r.right() - 150.0) - (x + 28.0 + name_w);
+            let max_w = (r.right() - 200.0) - (x + 28.0 + name_w);
             if max_w > 40.0 {
                 let mut job = egui::text::LayoutJob::simple_singleline(e.note.clone(), theme::f(13.0), p.muted);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
@@ -319,7 +319,7 @@ impl App {
         let billable = e.kind == Kind::Work && self.data.project(&e.project).map(|x| x.rate > 0.0).unwrap_or(false);
         let mut child = ui.new_child(
             egui::UiBuilder::new()
-                .max_rect(Rect::from_min_max(pos2(r.right() - 150.0, r.top()), pos2(r.right() - 8.0, r.bottom())))
+                .max_rect(Rect::from_min_max(pos2(r.right() - 200.0, r.top()), pos2(r.right() - 8.0, r.bottom())))
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
         let mut clicked_action = false;
@@ -333,13 +333,10 @@ impl App {
                 clicked_action = true;
             }
         }
-        if billable {
-            let (cr, cresp) = child.allocate_exact_size(vec2(54.0, 22.0), Sense::click());
-            let cresp = cresp.on_hover_text(if e.paid { "Paid · click to mark open" } else { "Open · click to mark paid" });
-            let (txt, col) = if e.paid { ("paid", p.good) } else { ("open", p.faint) };
-            child.painter().rect_stroke(cr, CornerRadius::same(11), Stroke::new(1.0, col.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-            child.painter().text(cr.center(), Align2::CENTER_CENTER, txt, theme::fm(11.5), col);
-            if cresp.clicked() {
+        // Paid switch: always on billable work, on hover for other work.
+        if billable || (hov && e.kind == Kind::Work) || (e.kind == Kind::Work && e.paid) {
+            let (cr, _) = child.allocate_exact_size(vec2(80.0, 22.0), Sense::hover());
+            if w::paid_switch(&mut child, cr, egui::Id::unique(("paid-day", &e.id)), e.paid) {
                 if let Some(x) = self.data.entry_mut(&e.id) {
                     x.paid = !x.paid;
                     x.updated = model::now_ms();
@@ -409,8 +406,8 @@ impl App {
             let (a, _) = model::day_range(days[0]);
             let (_, b) = model::day_range(days[6]);
             let st = self.data.stats(a, b, now);
-            if st.open + st.paid > 0.0 {
-                tl.push(tile("Earned", &self.money(st.open + st.paid), p.good, None));
+            if st.has_money() {
+                tl.push(tile("Earned", &self.money_by_currency(&st, |m| m.open + m.paid), p.good, None));
             }
         }
         crate::brand::tiles(ui, &p, &tl);
@@ -655,9 +652,9 @@ impl App {
                 let name_c = if pr.archived { p.muted } else { p.text };
                 let sub = match (pr.client.is_empty(), pr.rate > 0.0) {
                     (true, false) => String::new(),
-                    (true, true) => format!("{}/h", self.money(pr.rate)),
+                    (true, true) => format!("{}/h", self.pmoney(pr, pr.rate)),
                     (false, false) => pr.client.clone(),
-                    (false, true) => format!("{} · {}/h", pr.client, self.money(pr.rate)),
+                    (false, true) => format!("{} · {}/h", pr.client, self.pmoney(pr, pr.rate)),
                 };
                 let sub = if pr.archived { format!("{sub}{}archived", if sub.is_empty() { "" } else { " · " }) } else { sub };
                 if sub.is_empty() {
@@ -669,8 +666,8 @@ impl App {
                 let vals = [
                     (timefmt::hm(t.1), p.text),
                     (timefmt::hm(t.0), p.text),
-                    (if pr.rate > 0.0 { self.money(t.2) } else { "—".into() }, if t.2 > 0.0 { p.warn } else { p.faint }),
-                    (if pr.rate > 0.0 { self.money(t.3) } else { "—".into() }, if t.3 > 0.0 { p.good } else { p.faint }),
+                    (if pr.rate > 0.0 { self.pmoney(pr, t.2) } else { "—".into() }, if t.2 > 0.0 { p.warn } else { p.faint }),
+                    (if pr.rate > 0.0 { self.pmoney(pr, t.3) } else { "—".into() }, if t.3 > 0.0 { p.good } else { p.faint }),
                 ];
                 for (i, (v, col)) in vals.into_iter().enumerate() {
                     let x = r.left() + col_x(i + 1) + cols[i + 1] - 12.0;
@@ -731,10 +728,10 @@ impl App {
         {
             tl.push(tile("Tracked", &timefmt::hm(total), p.accent, None));
             if pr.rate > 0.0 {
-                tl.push(tile("Rate", &format!("{}/h", self.money(pr.rate)), p.pink, None));
-                tl.push(tile("Open", &self.money(open), p.warn, Some(if open > 0.0 { p.warn } else { p.text })));
-                tl.push(tile("Paid", &self.money(paid), p.good, Some(p.good)));
-                tl.push(tile("Total", &self.money(open + paid), p.good, None));
+                tl.push(tile("Rate", &format!("{}/h", self.pmoney(&pr, pr.rate)), p.pink, None));
+                tl.push(tile("Open", &self.pmoney(&pr, open), p.warn, Some(if open > 0.0 { p.warn } else { p.text })));
+                tl.push(tile("Paid", &self.pmoney(&pr, paid), p.good, Some(p.good)));
+                tl.push(tile("Total", &self.pmoney(&pr, open + paid), p.good, None));
             }
         }
         crate::brand::tiles(ui, &p, &tl);
@@ -774,7 +771,7 @@ impl App {
                         ui.label(RichText::new(timefmt::hm(secs)).font(theme::mono(13.0)).color(p.muted));
                         if pr.rate > 0.0 {
                             ui.add_space(12.0);
-                            ui.label(RichText::new(self.money(secs as f64 / 3600.0 * pr.rate)).font(theme::mono(13.0)).color(p.muted));
+                            ui.label(RichText::new(self.pmoney(&pr, secs as f64 / 3600.0 * pr.rate)).font(theme::mono(13.0)).color(p.muted));
                         }
                     });
                 });
@@ -800,12 +797,8 @@ impl App {
                     ui.painter().galley(pos2(note_x, y - g.size().y / 2.0), g, p.text);
                     let rx = r.right() - 12.0;
                     if pr.rate > 0.0 {
-                        let cr = Rect::from_center_size(pos2(rx - 27.0, y), vec2(54.0, 22.0));
-                        let cresp = ui.interact(cr, ui.scope_id().with(("paid", &e.id)), Sense::click());
-                        let (txt, col) = if e.paid { ("paid", p.good) } else { ("open", p.faint) };
-                        ui.painter().rect_stroke(cr, CornerRadius::same(11), Stroke::new(1.0, col.gamma_multiply(0.6)), egui::StrokeKind::Inside);
-                        ui.painter().text(cr.center(), Align2::CENTER_CENTER, txt, theme::fm(11.5), col);
-                        if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        let cr = Rect::from_center_size(pos2(rx - 40.0, y), vec2(80.0, 22.0));
+                        if w::paid_switch(ui, cr, egui::Id::unique(("paid-proj", &e.id)), e.paid) {
                             if let Some(x) = self.data.entry_mut(&e.id) {
                                 x.paid = !x.paid;
                                 x.updated = model::now_ms();
@@ -813,9 +806,9 @@ impl App {
                             self.touch();
                         }
                         ui.painter().text(
-                            pos2(rx - 70.0, y),
+                            pos2(rx - 92.0, y),
                             Align2::RIGHT_CENTER,
-                            self.money(e.secs(now) as f64 / 3600.0 * pr.rate),
+                            self.pmoney(&pr, e.secs(now) as f64 / 3600.0 * pr.rate),
                             theme::mono(13.0),
                             p.muted,
                         );
@@ -1054,9 +1047,9 @@ impl App {
                     tl.push(tile("Per worked day", &timefmt::hm(st.work / worked_days), p.pink, None));
                 }
             }
-            if st.open + st.paid > 0.0 {
-                tl.push(tile("Open", &self.money(st.open), p.warn, Some(p.warn)));
-                tl.push(tile("Paid", &self.money(st.paid), p.good, Some(p.good)));
+            if st.has_money() {
+                tl.push(tile("Open", &self.money_by_currency(&st, |m| m.open), p.warn, Some(p.warn)));
+                tl.push(tile("Paid", &self.money_by_currency(&st, |m| m.paid), p.good, Some(p.good)));
             }
         }
         crate::brand::tiles(ui, &p, &tl);
@@ -1341,7 +1334,7 @@ impl App {
                         self.touch();
                     }
                 });
-                setting_row(ui, "Currency symbol", "", |ui| {
+                setting_row(ui, "Default currency", "Used for projects without their own currency. Set one per project in its editor.", |ui| {
                     if w::field(ui, &mut self.data.prefs.currency, "$", 70.0).changed() {
                         self.data.prefs.updated = model::now_ms();
                         self.touch();

@@ -57,6 +57,7 @@ pub struct ProjectEdit {
     pub name: String,
     pub client: String,
     pub rate: f64,
+    pub currency: String,
     pub color: [u8; 3],
     pub archived: bool,
     pub confirm_delete: bool,
@@ -478,8 +479,15 @@ impl App {
         if l.date_naive() == model::today() { t } else { format!("{} {t}", l.format("%a %-d %b")) }
     }
 
-    pub fn money(&self, v: f64) -> String {
-        timefmt::money(v, &self.data.prefs.currency)
+    /// Amount in a project's own currency.
+    pub fn pmoney(&self, p: &model::Project, v: f64) -> String {
+        timefmt::money(v, self.data.currency_of(p))
+    }
+
+    /// Totals across projects, one figure per currency ("$960.17 + €120.00").
+    pub fn money_by_currency(&self, st: &model::Stats, pick: impl Fn(&model::Amount) -> f64) -> String {
+        let parts: Vec<String> = st.money.iter().filter(|(_, m)| pick(m) > 0.0).map(|(c, m)| timefmt::money(pick(m), c)).collect();
+        if parts.is_empty() { timefmt::money(0.0, &self.data.prefs.currency) } else { parts.join(" + ") }
     }
 
     // ---------- timer actions ----------
@@ -568,6 +576,7 @@ impl App {
                 name: p.name.clone(),
                 client: p.client.clone(),
                 rate: p.rate,
+                currency: p.currency.clone(),
                 color: p.color,
                 archived: p.archived,
                 confirm_delete: false,
@@ -578,6 +587,7 @@ impl App {
                 name: String::new(),
                 client: String::new(),
                 rate: 0.0,
+                currency: String::new(),
                 color: model::PALETTE[self.data.live_projects().count() % model::PALETTE.len()],
                 archived: false,
                 confirm_delete: false,
@@ -1343,10 +1353,12 @@ impl App {
                 w::muted(ui, "Note");
                 w::field(ui, &mut ed.note, "Optional", 300.0);
                 ui.end_row();
-                let billable = self.data.project(&ed.project).map(|p| p.rate > 0.0).unwrap_or(false);
-                if ed.kind == Kind::Work && billable {
+                if ed.kind == Kind::Work {
                     w::muted(ui, "Paid");
-                    w::switch(ui, &mut ed.paid);
+                    ui.horizontal(|ui| {
+                        w::switch(ui, &mut ed.paid);
+                        w::muted(ui, if ed.paid { "This time has been paid" } else { "Not paid yet" });
+                    });
                     ui.end_row();
                 }
             });
@@ -1460,9 +1472,32 @@ impl App {
                 ui.end_row();
                 w::muted(ui, "Hourly rate");
                 ui.horizontal(|ui| {
-                    ui.label(&self.data.prefs.currency);
-                    ui.add(egui::DragValue::new(&mut ed.rate).range(0.0..=100000.0).speed(1.0).max_decimals(2));
-                    w::muted(ui, if ed.rate > 0.0 { "billable" } else { "not billable" });
+                    ui.add(egui::DragValue::new(&mut ed.rate).range(0.0..=1_000_000.0).speed(1.0).max_decimals(2));
+                    w::muted(ui, "per hour");
+                    w::muted(ui, if ed.rate > 0.0 { "· billable" } else { "· not billable" });
+                });
+                ui.end_row();
+                w::muted(ui, "Currency");
+                ui.horizontal(|ui| {
+                    let default = self.data.prefs.currency.clone();
+                    w::field(ui, &mut ed.currency, &default, 64.0).on_hover_text("A symbol or code, like € or LKR. Empty uses the default from Settings.");
+                    let mut pick = None;
+                    let resp = w::button(ui, w::Kind::Ghost, None, "Common ▾");
+                    egui::Popup::menu(&resp).id(ui.make_persistent_id("currency-menu")).show(|ui| {
+                        ui.set_min_width(220.0);
+                        for (sym, name) in CURRENCIES {
+                            if ui.add(egui::Button::new(format!("{sym}   {name}")).frame(false)).clicked() {
+                                pick = Some(sym.to_string());
+                                ui.close();
+                            }
+                        }
+                    });
+                    if let Some(c) = pick {
+                        ed.currency = if c == default { String::new() } else { c };
+                    }
+                    if ed.currency.trim().is_empty() {
+                        w::muted(ui, format!("default ({default})"));
+                    }
                 });
                 ui.end_row();
                 w::muted(ui, "Color");
@@ -1543,6 +1578,7 @@ impl App {
                     pr.name = name;
                     pr.client = ed.client.trim().to_owned();
                     pr.rate = ed.rate;
+                    pr.currency = ed.currency.trim().to_owned();
                     pr.color = ed.color;
                     pr.archived = ed.archived;
                     pr.updated = model::now_ms();
@@ -2045,3 +2081,21 @@ static X11_FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub fn is_wayland() -> bool {
     wayland()
 }
+
+/// Quick picks in the project editor; any text is accepted.
+const CURRENCIES: [(&str, &str); 14] = [
+    ("$", "US dollar"),
+    ("€", "Euro"),
+    ("£", "Pound sterling"),
+    ("¥", "Yen / Yuan"),
+    ("₹", "Indian rupee"),
+    ("LKR", "Sri Lankan rupee"),
+    ("A$", "Australian dollar"),
+    ("C$", "Canadian dollar"),
+    ("CHF", "Swiss franc"),
+    ("AED", "UAE dirham"),
+    ("SGD", "Singapore dollar"),
+    ("kr", "Krona / krone"),
+    ("R$", "Brazilian real"),
+    ("₦", "Naira"),
+];

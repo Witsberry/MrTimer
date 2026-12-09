@@ -48,7 +48,8 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
   Click an empty cell to log time for that project and day.
 - **Log time after the fact**: add entries on any past day with a calendar picker, start/end times or just a
   duration (`1h30`, `90m`, `1.5`). Drag across the day timeline to fill a gap.
-- **Projects**: color, client, hourly rate, archive. Open / paid amounts per project, per-entry paid toggle,
+- **Projects**: color, client, hourly rate and its own currency (€, £, LKR…), archive. Open / paid amounts per
+  project, a Paid switch on every entry,
   "mark month paid".
 - **Calendar**: leave, half-day leave, sick days and public holidays. Vacation allowance and days left.
   Public holidays import by country code.
