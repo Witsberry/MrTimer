@@ -15,7 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # The oldest supported image: the binary links glibc, and runs on
+          # systems with that glibc or newer (Ubuntu 22.04, Debian 12, ...).
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             ext: ""
           - os: windows-latest
@@ -44,6 +46,13 @@ jobs:
           # click. Builds without these secrets ask for the user's own client.
           MRTIMER_GOOGLE_CLIENT_ID: ${{ secrets.MRTIMER_GOOGLE_CLIENT_ID }}
           MRTIMER_GOOGLE_CLIENT_SECRET: ${{ secrets.MRTIMER_GOOGLE_CLIENT_SECRET }}
+      - name: Check glibc requirement
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          need=$(objdump -T target/${{ matrix.target }}/release/mrtimer | grep -o 'GLIBC_2\.[0-9]*' | sort -t. -k2 -n -u | tail -1)
+          echo "Requires $need"
+          [ "${need#GLIBC_2.}" -le 35 ] || { echo "::error::binary needs $need, newer than glibc 2.35"; exit 1; }
       # Asset names are what the in-app updater looks for:
       # mrtimer-<target>[.exe] and mrtimer-<target>[.exe].sha256
       - name: Package
