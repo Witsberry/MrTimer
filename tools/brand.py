@@ -142,6 +142,40 @@ def logo_svg(ink, on):
 """
 
 
+MEDIUM = FONTS / "Geist-Medium.ttf"
+
+
+def banner_svg():
+    """README / social banner: logo and line on their own ink tile, so it
+    reads the same on light and dark pages (no theme switching needed)."""
+    W, H = 880, 200
+    mark = 96
+    words, ww = text_outline(SEMIBOLD, "Mr.Timer", 64, 0, 0, {"*": PAPER, 2: CORAL})
+    line, lw = text_outline(MEDIUM, "Time, kept honestly.", 22, 0, 0, {"*": "#9AA0AB"})
+    block = mark + 32 + max(ww, lw)
+    x0 = (W - block) / 2
+    tile = tile_svg(mark).replace('<svg xmlns="http://www.w3.org/2000/svg"', '<svg')
+    tile = tile.replace(f'width="{mark}" height="{mark}"', f'x="{x0:.1f}" y="{(H - mark) / 2:.1f}" width="{mark}" height="{mark}"')
+    tx = x0 + mark + 32
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" role="img" aria-label="Mr.Timer: Time, kept honestly.">
+  <defs>
+    <linearGradient id="bannerbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#171A21"/><stop offset="1" stop-color="{INK}"/></linearGradient>
+    <radialGradient id="glow" cx="0.3" cy="0.5" r="0.5"><stop offset="0" stop-color="{CORAL}" stop-opacity="0.22"/><stop offset="1" stop-color="{CORAL}" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="{W}" height="{H}" rx="24" fill="url(#bannerbg)"/>
+  <rect width="{W}" height="{H}" rx="24" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="{W - 1}" height="{H - 1}" rx="23.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.08"/>
+  {tile}
+  <g transform="translate({tx:.1f} {H / 2 + 10:.1f})">
+  {words}
+  </g>
+  <g transform="translate({tx + 2:.1f} {H / 2 + 46:.1f})">
+  {line}
+  </g>
+</svg>
+"""
+
+
 def wordmark_svg(ink):
     words, w = wordmark(ink)
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -32 {w + 2:.1f} 42" width="{(w + 2) * 4:.0f}" height="168" role="img" aria-label="Mr.Timer">
@@ -233,6 +267,7 @@ def main():
         "mrtimer-wordmark.svg": wordmark_svg(PAPER),
         "mrtimer-wordmark-on-light.svg": wordmark_svg(INK),
         "witsberry-mark.svg": witsberry_mark_svg(),
+        "mrtimer-banner.svg": banner_svg(),
     }
     for name, svg in files.items():
         (OUT / name).write_text(svg)
