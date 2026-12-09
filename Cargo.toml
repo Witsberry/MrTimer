@@ -15,7 +15,7 @@ csv = "1.4"
 dirs = "7"
 # rustls with the ring provider: much smaller than the default aws-lc C library.
 ureq = { version = "3.6", default-features = false, features = ["json", "gzip", "rustls-no-provider", "rustls-webpki-roots"] }
-rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 getrandom = "0.4"
 sha2 = "0.11.3"
 base64 = "0.23"
