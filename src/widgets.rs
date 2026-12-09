@@ -21,6 +21,7 @@ pub enum Icon {
     Expand,
     Edit,
     Dot,
+    Cross,
 }
 
 pub fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
@@ -86,6 +87,10 @@ pub fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
         }
         Icon::Dot => {
             p.circle_filled(cn, 3.5 * u, c);
+        }
+        Icon::Cross => {
+            p.line_segment([pt(4.0, 4.0), pt(12.0, 12.0)], s);
+            p.line_segment([pt(12.0, 4.0), pt(4.0, 12.0)], s);
         }
     }
 }

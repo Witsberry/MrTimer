@@ -16,6 +16,8 @@ pub enum TrayCmd {
     Toggle,
     Break,
     Start(Option<Id>),
+    /// Show or hide the floating mini timer.
+    Mini,
     Quit,
 }
 
@@ -130,6 +132,7 @@ mod imp {
             }
             m.push(MenuItem::Separator);
             m.push(item("Open Mr.Timer", TrayCmd::Show));
+            m.push(item("Floating timer", TrayCmd::Mini));
             m.push(item("Quit", TrayCmd::Quit));
             m
         }
@@ -251,6 +254,7 @@ mod imp {
             }
             let _ = menu.append(&PredefinedMenuItem::separator());
             add(&to_menu, "Open Mr.Timer", TrayCmd::Show);
+            add(&to_menu, "Floating timer", TrayCmd::Mini);
             add(&to_menu, "Quit", TrayCmd::Quit);
             if let Ok(mut a) = self.actions.lock() {
                 *a = map;

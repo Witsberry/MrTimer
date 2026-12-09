@@ -19,7 +19,7 @@ mod views;
 mod widgets;
 mod xlsx;
 
-fn icon() -> eframe::egui::IconData {
+pub fn app_icon() -> eframe::egui::IconData {
     // Pre-rendered from assets/brand/mrtimer-mark.svg by tools/brand.py.
     eframe::egui::IconData { rgba: include_bytes!("../assets/icons/app-256.rgba").to_vec(), width: 256, height: 256 }
 }
@@ -51,7 +51,7 @@ fn main() -> eframe::Result {
             .with_app_id("mrtimer")
             .with_inner_size([1120.0, 740.0])
             .with_min_inner_size([760.0, 520.0])
-            .with_icon(icon()),
+            .with_icon(app_icon()),
         ..Default::default()
     };
     eframe::run_native("mrtimer", options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))

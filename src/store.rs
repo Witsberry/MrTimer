@@ -66,6 +66,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// Linux: run through XWayland so the tray can hide and show the window.
     pub prefer_x11: bool,
+    /// Floating mini timer window: open, and where it was last put.
+    pub mini_open: bool,
+    pub mini_pos: Option<[f32; 2]>,
     pub check_updates: bool,
     pub last_update_check: i64,
 }
@@ -91,6 +94,8 @@ impl Default for Settings {
             apps_only_while_running: true,
             close_to_tray: true,
             prefer_x11: false,
+            mini_open: false,
+            mini_pos: None,
             check_updates: true,
             last_update_check: 0,
         }

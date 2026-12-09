@@ -1461,7 +1461,7 @@ impl App {
             ui.horizontal(|ui| {
                 w::muted(ui, format!("Mr.Timer {}", env!("CARGO_PKG_VERSION")));
                 ui.add_space(10.0);
-                for (k, d) in [("Space", "start/stop"), ("B", "break"), ("Ctrl K", "note"), ("Ctrl N", "add"), ("Ctrl M", "compact"), ("← →", "navigate")] {
+                for (k, d) in [("Space", "start/stop"), ("B", "break"), ("Ctrl K", "note"), ("Ctrl N", "add"), ("Ctrl M", "floating timer"), ("← →", "navigate")] {
                     w::kbd(ui, k);
                     w::muted(ui, d);
                 }

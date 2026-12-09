@@ -102,7 +102,10 @@ pub struct App {
     pub sync_err: Option<String>,
     sync_due: Option<Instant>,
     last_periodic_sync: Instant,
-    pub compact: bool,
+    /// Floating mini timer window is open.
+    pub mini: bool,
+    /// Set from the mini window: bring the main window forward.
+    want_show: bool,
     alive: Arc<AtomicI64>,
     sleep_rx: Receiver<i64>,
     last_seen_saved: Instant,
@@ -201,7 +204,8 @@ impl App {
             sync_err: None,
             sync_due: None,
             last_periodic_sync: Instant::now(),
-            compact: false,
+            mini: false,
+            want_show: false,
             alive,
             sleep_rx,
             last_seen_saved: Instant::now(),
@@ -237,6 +241,7 @@ impl App {
             }),
         };
 
+        app.mini = app.settings.mini_open;
         // Timer left running while the app was closed?
         if app.settings.forgotten_enabled
             && let Some(e) = app.data.running() {
@@ -585,7 +590,7 @@ impl App {
         let typing = ctx.memory(|m| m.focused().is_some()) || self.edit.is_some() || self.proj_edit.is_some();
         let cmd = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, k));
         if cmd(Key::M) {
-            self.set_compact(ctx, !self.compact);
+            self.set_mini(!self.mini);
         }
         if cmd(Key::N) {
             self.open_new_entry(self.day, None, None);
@@ -651,21 +656,73 @@ impl App {
         }
     }
 
-    pub fn set_compact(&mut self, ctx: &egui::Context, on: bool) {
-        self.compact = on;
-        use egui::ViewportCommand as C;
-        if on {
-            ctx.send_viewport_cmd(C::Decorations(false));
-            ctx.send_viewport_cmd(C::MinInnerSize(vec2(300.0, 56.0)));
-            ctx.send_viewport_cmd(C::InnerSize(vec2(380.0, 60.0)));
-            ctx.send_viewport_cmd(C::WindowLevel(egui::WindowLevel::AlwaysOnTop));
-            ctx.send_viewport_cmd(C::Resizable(false));
-        } else {
-            ctx.send_viewport_cmd(C::Decorations(true));
-            ctx.send_viewport_cmd(C::WindowLevel(egui::WindowLevel::Normal));
-            ctx.send_viewport_cmd(C::Resizable(true));
-            ctx.send_viewport_cmd(C::MinInnerSize(vec2(760.0, 520.0)));
-            ctx.send_viewport_cmd(C::InnerSize(vec2(1120.0, 740.0)));
+    /// Open or close the floating mini timer window.
+    pub fn set_mini(&mut self, on: bool) {
+        self.mini = on;
+        if self.settings.mini_open != on {
+            self.settings.mini_open = on;
+            self.touch_settings();
+        }
+    }
+
+    /// The floating timer: its own small, undecorated, always-on-top
+    /// window, so it stays on screen while the main window is closed to the
+    /// tray or buried under other apps. Drawn from `logic`, which keeps
+    /// running while the main window is hidden.
+    fn mini_window(&mut self, ctx: &egui::Context) {
+        if !self.mini {
+            return;
+        }
+        let mut b = egui::ViewportBuilder::default()
+            .with_title("Mr.Timer")
+            .with_app_id("mrtimer")
+            .with_inner_size([380.0, 60.0])
+            .with_min_inner_size([300.0, 56.0])
+            .with_resizable(false)
+            .with_decorations(false)
+            .with_always_on_top()
+            .with_taskbar(false)
+            .with_icon(Arc::new(crate::app_icon()));
+        if let Some([x, y]) = self.settings.mini_pos {
+            b = b.with_position([x, y]);
+        }
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("mrtimer-mini"), b, |ui, _class| {
+            let mctx = ui.ctx().clone();
+            #[cfg(debug_assertions)]
+            if std::env::var_os("MRTIMER_TRACE_MINI").is_some() {
+                eprintln!("mini frame hidden={}", self.hidden);
+            }
+            if mctx.input(|i| i.viewport().close_requested()) {
+                self.set_mini(false);
+                return;
+            }
+            // Remember where it was put (not knowable on Wayland).
+            if let Some(r) = mctx.input(|i| i.viewport().outer_rect) {
+                let pos = [r.min.x, r.min.y];
+                let moved = self.settings.mini_pos.is_none_or(|q| (q[0] - pos[0]).abs() + (q[1] - pos[1]).abs() > 2.0);
+                if moved && !mctx.input(|i| i.pointer.any_down()) {
+                    self.settings.mini_pos = Some(pos);
+                    self.touch_settings();
+                }
+            }
+            let typing = mctx.memory(|m| m.focused().is_some());
+            if !typing {
+                if mctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
+                    self.toggle();
+                }
+                if mctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::B)) {
+                    self.start_break();
+                }
+            }
+            if mctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::M)) || mctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.set_mini(false);
+                return;
+            }
+            let p = pal(&mctx);
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ui, |ui| self.compact_ui(ui));
+        });
+        if self.mini && self.data.running().is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 
@@ -1113,9 +1170,8 @@ impl App {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
-                if w::icon_button(ui, Icon::Compact, "Compact mode (Ctrl+M)").clicked() {
-                    let ctx = ui.ctx().clone();
-                    self.set_compact(&ctx, true);
+                if w::icon_button(ui, Icon::Compact, if self.mini { "Close floating timer (Ctrl+M)" } else { "Floating timer (Ctrl+M)" }).clicked() {
+                    self.set_mini(!self.mini);
                 }
                 if self.drive_connected() {
                     let (txt, c) = if self.sync_busy {
@@ -1137,7 +1193,7 @@ impl App {
         });
     }
 
-    // ---------- compact ----------
+    // ---------- floating timer ----------
 
     fn compact_ui(&mut self, ui: &mut Ui) {
         let p = pal(ui.ctx());
@@ -1148,8 +1204,7 @@ impl App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         if drag.double_clicked() {
-            let ctx = ui.ctx().clone();
-            self.set_compact(&ctx, false);
+            self.want_show = true;
         }
         ui.painter().rect(rect.shrink(0.5), CornerRadius::same(10), p.surface, Stroke::new(1.0, p.line_strong), egui::StrokeKind::Inside);
         let inner = rect.shrink2(vec2(14.0, 0.0));
@@ -1185,9 +1240,11 @@ impl App {
             }
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if w::icon_button(ui, Icon::Expand, "Full window (Ctrl+M)").clicked() {
-                let ctx = ui.ctx().clone();
-                self.set_compact(&ctx, false);
+            if w::icon_button(ui, Icon::Cross, "Close floating timer (Esc)").clicked() {
+                self.set_mini(false);
+            }
+            if w::icon_button(ui, Icon::Expand, "Open Mr.Timer").clicked() {
+                self.want_show = true;
             }
             match running.as_ref().map(|e| e.kind) {
                 Some(Kind::Work) => {
@@ -1593,6 +1650,9 @@ impl eframe::App for App {
         self.poll_activity();
         self.poll_updates();
         self.update_tray();
+        if std::mem::take(&mut self.want_show) {
+            self.show_window(ctx);
+        }
         self.persist(false);
         #[cfg(debug_assertions)]
         self.shots_tick(ctx);
@@ -1625,9 +1685,7 @@ impl eframe::App for App {
         self.shortcuts(&ctx);
         let p = pal(&ctx);
 
-        if self.compact {
-            self.compact_ui(ui);
-        } else {
+        {
             egui::Panel::left("nav")
                 .exact_size(212.0)
                 .resizable(false)
@@ -1656,10 +1714,11 @@ impl eframe::App for App {
         self.entry_modal(&ctx);
         self.project_modal(&ctx);
         self.toast_ui(&ctx);
+        self.mini_window(&ctx);
 
         // Tick once a second while a timer runs; otherwise stay idle.
         if self.data.running().is_some() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(if self.compact { 1000 } else { 250 }));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         } else if self.dirty || self.settings_dirty || self.sync_due.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         } else {
@@ -1690,6 +1749,7 @@ impl App {
                     self.touch_settings();
                     self.start_work();
                 }
+                TrayCmd::Mini => self.set_mini(!self.mini),
                 TrayCmd::Quit => {
                     self.quitting = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1701,9 +1761,6 @@ impl App {
     pub fn show_window(&mut self, ctx: &egui::Context) {
         // Make sure the next frame comes promptly even if we were idling.
         ctx.request_repaint();
-        if self.compact {
-            self.set_compact(ctx, false);
-        }
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.hidden = false;
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
@@ -1874,7 +1931,7 @@ impl App {
         st.step += 1;
         let names: Vec<&str> = std::env::var("MRTIMER_SHOTS_ONLY")
             .map(|s| s.split(',').map(|x| &*Box::leak(x.to_owned().into_boxed_str())).collect())
-            .unwrap_or_else(|_| vec!["splash", "day", "week", "projects", "project", "calendar", "reports", "apps", "settings", "about", "entry", "light", "compact", "hide", "show"]);
+            .unwrap_or_else(|_| vec!["splash", "day", "week", "projects", "project", "calendar", "reports", "apps", "settings", "about", "entry", "light", "mini", "hide", "show"]);
         if step >= names.len() * 2 {
             self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1920,9 +1977,9 @@ impl App {
                     self.view = View::Day;
                     theme::apply(ctx, false)
                 }
-                "compact" => {
+                "mini" => {
                     theme::apply(ctx, true);
-                    self.set_compact(ctx, true)
+                    self.set_mini(true);
                 }
                 _ => {}
             }

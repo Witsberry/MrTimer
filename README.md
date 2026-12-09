@@ -24,7 +24,7 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
   Export CSV or Excel (.xlsx), or print a clean timesheet to PDF.
 - **Forgotten timers**: detects system sleep and app closed while running, and long sessions.
   Offers to stop at the moment you left, or stop and restart now.
-- **Compact mode** (`Ctrl+M`): a small always-on-top timer widget.
+- **Floating timer** (`Ctrl+M`, sidebar or tray): a small always-on-top window of its own. It stays on screen when the main window is closed to the tray, remembers where you put it, and takes `Space`, `B` and `Esc`.
 - **CSV import / export**: reads mrtimer, Toggl, Clockify and Harvest style columns; duplicates skipped.
 - **Command line**: `mrtimer start <project> -m <note>`, `stop`, `break`, `toggle`, `status`, `today`,
   `export`, `import`. Bind them to global hotkeys; a running window picks up changes within seconds.
@@ -45,7 +45,7 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
 | `Ctrl+K` or `/` | focus the note field |
 | `Ctrl+N` | add entry |
 | `Ctrl+Enter` | start / stop from anywhere |
-| `Ctrl+M` | compact mode |
+| `Ctrl+M` | floating timer window |
 | `1`–`7` | switch screen |
 | `←` `→` `T` | previous / next / today |
 
