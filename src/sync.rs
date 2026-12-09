@@ -43,8 +43,23 @@ pub enum Msg {
     Connected(DriveAuth),
     AuthExpired(String),
     Synced { merged: Box<Data>, auth: DriveAuth },
+    /// Screenshot upload finished: how many went up, the possibly refreshed
+    /// token, and the first error if it stopped early.
+    ShotsUploaded { sent: usize, token: (String, String, i64), err: Option<String> },
     Failed(String),
     Holidays(Result<Vec<(chrono::NaiveDate, String)>, String>),
+}
+
+/// The app's folder in Drive. Debug builds can use another one
+/// (`MRTIMER_DRIVE_FOLDER`), so testing never touches real data.
+fn folder_name() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(f) = std::env::var("MRTIMER_DRIVE_FOLDER")
+        && !f.trim().is_empty()
+    {
+        return f;
+    }
+    FOLDER.to_owned()
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -396,7 +411,7 @@ fn ensure_folder(a: &DriveAuth, slot: &str, name: &str, parent: Option<&str>) ->
     }
     let mut query = format!("name = '{}' and mimeType = '{FOLDER_MIME}' and trashed = false", q(name));
     if let Some(p) = parent {
-        query.push_str(&format!(" and '{p}' in parents"));
+        query.push_str(&format!(" and '{}' in parents", q(p)));
     }
     match list(a, &query, "drive")?.into_iter().next() {
         Some((id, _)) => Ok(id),
@@ -430,21 +445,25 @@ fn download_bytes(a: &DriveAuth, id: &str) -> Result<Option<Vec<u8>>, String> {
 /// Uploads `bytes`, replacing file `id`'s content, or creating `name` in
 /// `parent`. Returns the file id.
 fn upload_bytes(a: &DriveAuth, id: Option<&str>, name: &str, parent: &str, bytes: &[u8]) -> Result<String, String> {
+    upload_typed(a, id, name, parent, MIME, bytes)
+}
+
+fn upload_typed(a: &DriveAuth, id: Option<&str>, name: &str, parent: &str, mime: &str, bytes: &[u8]) -> Result<String, String> {
     let body = match id {
         Some(id) => read_body(
             agent()
                 .patch(format!("https://www.googleapis.com/upload/drive/v3/files/{id}"))
                 .query("uploadType", "media")
                 .header("Authorization", bearer(a))
-                .header("Content-Type", MIME)
+                .header("Content-Type", mime)
                 .send(bytes)
                 .map_err(|e| e.to_string())?,
         ),
         None => {
             let boundary = format!("mrtimer{}", random(12).replace(['-', '_'], "x"));
-            let meta = serde_json::json!({ "name": name, "parents": [parent], "mimeType": MIME }).to_string();
+            let meta = serde_json::json!({ "name": name, "parents": [parent], "mimeType": mime }).to_string();
             let mut multipart = format!(
-                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: {MIME}\r\n\r\n"
+                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n"
             )
             .into_bytes();
             multipart.extend_from_slice(bytes);
@@ -490,7 +509,7 @@ pub fn sync(mut auth: DriveAuth, local: Data) -> Result<(Data, DriveAuth), Strin
     if !auth.scope.is_empty() && !auth.scope.contains(FILE_SCOPE) {
         return Err(format!("{AUTH_EXPIRED}Reconnect Google Drive to let Mr.Timer use its Drive folder"));
     }
-    let folder = ensure_folder(&auth, &auth.folder_id, FOLDER, None)?;
+    let folder = ensure_folder(&auth, &auth.folder_id, &folder_name(), None)?;
     if folder != auth.folder_id {
         // A new or different folder (say the old one was deleted): its
         // Backups folder has nothing in it yet, so back up today again.
@@ -501,7 +520,7 @@ pub fn sync(mut auth: DriveAuth, local: Data) -> Result<(Data, DriveAuth), Strin
     // Find the shared copy.
     let mut id = if alive(&auth, &auth.sync_id)? { Some(auth.sync_id.clone()) } else { None };
     if id.is_none() {
-        id = list(&auth, &format!("name = '{SYNC_NAME}' and '{}' in parents and trashed = false", auth.folder_id), "drive")?
+        id = list(&auth, &format!("name = '{SYNC_NAME}' and '{}' in parents and trashed = false", q(&auth.folder_id)), "drive")?
             .into_iter()
             .next()
             .map(|x| x.0);
@@ -515,8 +534,11 @@ pub fn sync(mut auth: DriveAuth, local: Data) -> Result<(Data, DriveAuth), Strin
             }
         }
         None => {
-            // First sync with this layout: fold in what older versions synced.
-            if let Some(old) = legacy_data(&mut auth) {
+            // First sync with this layout: fold in what older versions synced
+            // (not into a test folder).
+            if folder_name() == FOLDER
+                && let Some(old) = legacy_data(&mut auth)
+            {
                 merged.merge(&old);
             }
         }
@@ -532,15 +554,306 @@ pub fn sync(mut auth: DriveAuth, local: Data) -> Result<(Data, DriveAuth), Strin
     if auth.backup_day != day {
         auth.backups_id = ensure_folder(&auth, &auth.backups_id, BACKUPS, Some(&auth.folder_id.clone()))?;
         let name = crate::store::backup_name(today);
-        let existing = list(&auth, &format!("name = '{}' and '{}' in parents and trashed = false", q(&name), auth.backups_id), "drive")?;
+        let existing = list(&auth, &format!("name = '{}' and '{}' in parents and trashed = false", q(&name), q(&auth.backups_id)), "drive")?;
         upload_bytes(&auth, existing.first().map(|x| x.0.as_str()), &name, &auth.backups_id, &bytes)?;
-        let all = list(&auth, &format!("'{}' in parents and trashed = false", auth.backups_id), "drive")?;
+        let all = list(&auth, &format!("'{}' in parents and trashed = false", q(&auth.backups_id)), "drive")?;
         for (old, _) in all.iter().filter(|x| x.1.ends_with(".mrtimer")).skip(KEEP) {
             delete(&auth, old);
         }
         auth.backup_day = day;
     }
     Ok((merged, auth))
+}
+
+// ---------------------------------------------------------- screenshots
+
+const SHOTS: &str = "Screenshots";
+const SHOT_MIME: &str = "image/webp";
+/// Marks a project's screenshot folder (app property), so it is found by
+/// project id, never by a name another project once had.
+const PROJECT_KEY: &str = "mrtimerProject";
+/// Day folder ids remembered this long; older days are looked up again.
+const KEEP_DAY_IDS: i64 = 14;
+/// Sharing is checked against Drive at least this often, to catch access
+/// given from another device or by hand.
+const RECHECK_SECS: i64 = 6 * 3600;
+
+/// A project as the uploader needs it. Every project that takes
+/// screenshots or once had a folder is passed, deleted ones too.
+pub struct ShotProject {
+    pub id: String,
+    pub name: String,
+    /// Screenshots on and the project not deleted.
+    pub on: bool,
+    /// Who should have access: the project's list while screenshots are on,
+    /// empty when they are off or the project is deleted.
+    pub share: Vec<String>,
+    /// This device's user approved screenshots with exactly this list: only
+    /// then are shots uploaded and access given from here. Taking access
+    /// away needs no approval.
+    pub approved: bool,
+}
+
+/// Drive folder ids for screenshots, kept on this device only. Sharing is
+/// always read from Drive, never from here.
+#[derive(serde::Serialize, Deserialize, Default)]
+#[serde(default)]
+struct ShotFolders {
+    account: String,
+    root: String,
+    projects: std::collections::BTreeMap<String, ProjectFolder>,
+}
+
+#[derive(serde::Serialize, Deserialize, Default)]
+#[serde(default)]
+struct ProjectFolder {
+    id: String,
+    /// The folder's name in Drive, to rename it with the project.
+    name: String,
+    /// `YYYY-MM-DD` -> folder id.
+    days: std::collections::BTreeMap<String, String>,
+    /// Folder id and access list last made to match, and when.
+    checked: String,
+    checked_at: i64,
+}
+
+fn shot_folders_path() -> std::path::PathBuf {
+    crate::store::dir().join("screenshots").join("folders.json")
+}
+
+/// Normalised list: trimmed, lowercase, no blanks or repeats.
+pub fn share_list(s: &str) -> Vec<String> {
+    let mut v: Vec<String> = s.split([',', ';', ' ']).map(|e| e.trim().to_lowercase()).filter(|e| !e.is_empty()).collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+fn json(r: ureq::http::Response<ureq::Body>) -> Result<serde_json::Value, String> {
+    serde_json::from_str(&read_body(r).map_err(scope_err)?).map_err(|e| e.to_string())
+}
+
+fn project_folder(a: &DriveAuth, project: &str, root: &str) -> Result<Option<String>, String> {
+    let query = format!(
+        "appProperties has {{ key='{PROJECT_KEY}' and value='{}' }} and mimeType = '{FOLDER_MIME}' and '{}' in parents and trashed = false",
+        q(project),
+        q(root)
+    );
+    Ok(list(a, &query, "drive")?.into_iter().next().map(|x| x.0))
+}
+
+fn create_project_folder(a: &DriveAuth, project: &str, name: &str, root: &str) -> Result<String, String> {
+    let meta = serde_json::json!({ "name": name, "mimeType": FOLDER_MIME, "parents": [root], "appProperties": { PROJECT_KEY: project } });
+    let r = agent()
+        .post("https://www.googleapis.com/drive/v3/files")
+        .query("fields", "id")
+        .header("Authorization", bearer(a))
+        .header("Content-Type", "application/json")
+        .send(meta.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    json(r)?["id"].as_str().map(str::to_owned).ok_or_else(|| "Drive did not return a folder id".into())
+}
+
+/// (permission id, email) of every person given access, owner excluded.
+fn shared_with(a: &DriveAuth, id: &str) -> Result<Vec<(String, String)>, String> {
+    let r = agent()
+        .get(format!("https://www.googleapis.com/drive/v3/files/{id}/permissions"))
+        .query("fields", "permissions(id,type,role,emailAddress)")
+        .header("Authorization", bearer(a))
+        .call()
+        .map_err(|e| e.to_string())?;
+    let v = json(r)?;
+    Ok(v["permissions"]
+        .as_array()
+        .map(|ps| {
+            ps.iter()
+                .filter(|p| p["role"].as_str() != Some("owner"))
+                .filter_map(|p| Some((p["id"].as_str()?.to_owned(), p["emailAddress"].as_str().unwrap_or_default().to_lowercase())))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Gives `email` view access to `id`. Google emails them a link.
+fn share(a: &DriveAuth, id: &str, email: &str, project: &str) -> Result<(), String> {
+    let body = serde_json::json!({ "type": "user", "role": "reader", "emailAddress": email });
+    let r = agent()
+        .post(format!("https://www.googleapis.com/drive/v3/files/{id}/permissions"))
+        .query("sendNotificationEmail", "true")
+        .query("emailMessage", format!("Work screenshots for {project}, shared from Mr.Timer."))
+        .query("fields", "id")
+        .header("Authorization", bearer(a))
+        .header("Content-Type", "application/json")
+        .send(body.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    match json(r) {
+        Ok(v) if v["id"].as_str().is_some_and(|x| !x.is_empty()) => Ok(()),
+        Ok(_) => Err(format!("Drive did not confirm sharing the {project} folder with {email}")),
+        Err(e) if e.starts_with(AUTH_EXPIRED) => Err(e),
+        Err(e) => Err(format!("Could not share the {project} folder with {email}: {e}")),
+    }
+}
+
+fn unshare(a: &DriveAuth, id: &str, permission: &str) -> Result<(), String> {
+    let r = agent()
+        .delete(format!("https://www.googleapis.com/drive/v3/files/{id}/permissions/{permission}"))
+        .header("Authorization", bearer(a))
+        .call()
+        .map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        // Already gone (removed by hand in Drive).
+        404 => Ok(()),
+        _ => read_body(r).map(|_| ()).map_err(scope_err),
+    }
+}
+
+fn rename(a: &DriveAuth, id: &str, name: &str) -> Result<(), String> {
+    let r = agent()
+        .patch(format!("https://www.googleapis.com/drive/v3/files/{id}"))
+        .header("Authorization", bearer(a))
+        .header("Content-Type", "application/json")
+        .send(serde_json::json!({ "name": name }).to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    read_body(r).map(|_| ()).map_err(scope_err)
+}
+
+/// Ready to upload: the review time has passed. A modified time far in the
+/// future means the clock was set back; don't hold the shot for hours.
+pub fn shot_ready(modified: i64, now: i64) -> bool {
+    let age = now - modified;
+    !(-60..crate::capture::REVIEW_SECS).contains(&age)
+}
+
+/// Blocking. Makes each project folder's sharing match its list (removing
+/// anyone not on it, adding approved emails), then uploads every reviewed
+/// shot of approved projects to `Mr.Timer/Screenshots/<project>/<date>/`
+/// and deletes the local copy. Shots of projects whose screenshots are off
+/// or that are deleted are discarded; those waiting for approval stay.
+pub fn upload_shots(auth: &mut DriveAuth, projects: &[ShotProject]) -> (usize, Option<String>) {
+    let now = now_s();
+    let ready: Vec<_> = crate::capture::pending().into_iter().filter(|p| shot_ready(p.modified, now)).collect();
+    let path = shot_folders_path();
+    let mut cache: ShotFolders = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    if cache.account != auth.account {
+        cache = ShotFolders { account: auth.account.clone(), ..Default::default() };
+    }
+    let mut sent = 0;
+    // Sharing problems are reported but don't stop the uploads.
+    let mut first_err: Option<String> = None;
+    let r = (|| -> Result<(), String> {
+        ensure_token(auth)?;
+        if !auth.scope.is_empty() && !auth.scope.contains(FILE_SCOPE) {
+            return Err(format!("{AUTH_EXPIRED}Reconnect Google Drive to let Mr.Timer use its Drive folder"));
+        }
+        let top = ensure_folder(auth, &auth.folder_id.clone(), &folder_name(), None)?;
+        cache.root = ensure_folder(auth, &cache.root, SHOTS, Some(&top))?;
+        let root = cache.root.clone();
+        for p in projects {
+            let has_shots = p.approved && ready.iter().any(|s| s.project == p.id);
+            let f = cache.projects.entry(p.id.clone()).or_default();
+            // No folder last time we looked, and nothing to upload: look
+            // again only now and then (another device may have made one).
+            if !has_shots && f.id.is_empty() && now - f.checked_at < RECHECK_SECS {
+                continue;
+            }
+            ensure_token(auth)?;
+            let mut id = if !f.id.is_empty() && alive(auth, &f.id)? { Some(f.id.clone()) } else { project_folder(auth, &p.id, &root)? };
+            if id.is_none() && has_shots {
+                id = Some(create_project_folder(auth, &p.id, &p.name, &root)?);
+            }
+            let Some(id) = id else {
+                *f = ProjectFolder { checked_at: now, ..Default::default() };
+                continue;
+            };
+            if id != f.id {
+                // New or replaced folder: its day folders and sharing start over.
+                f.days.clear();
+                f.checked.clear();
+                f.id = id.clone();
+                f.name = p.name.clone();
+            }
+            if f.name != p.name && p.on && rename(auth, &id, &p.name).is_ok() {
+                f.name = p.name.clone();
+            }
+            let want = format!("{id} {} {}", p.approved, p.share.join(","));
+            if f.checked != want || now - f.checked_at > RECHECK_SECS {
+                let errors_before = first_err.is_some();
+                let have = shared_with(auth, &id)?;
+                for (perm, email) in &have {
+                    if !p.share.contains(email)
+                        && let Err(e) = unshare(auth, &id, perm) {
+                            if e.starts_with(AUTH_EXPIRED) {
+                                return Err(e);
+                            }
+                            first_err.get_or_insert(format!("Could not remove {email} from the {} folder: {e}", p.name));
+                        }
+                }
+                if p.approved {
+                    for email in &p.share {
+                        if !have.iter().any(|(_, e)| e == email) {
+                            // One bad address must not stop the uploads.
+                            if let Err(e) = share(auth, &id, email, &p.name) {
+                                if e.starts_with(AUTH_EXPIRED) {
+                                    return Err(e);
+                                }
+                                first_err.get_or_insert(e);
+                            }
+                        }
+                    }
+                }
+                if first_err.is_some() == errors_before {
+                    f.checked = want;
+                    f.checked_at = now;
+                }
+            }
+        }
+        for shot in &ready {
+            let p = projects.iter().find(|p| p.id == shot.project);
+            match p {
+                Some(p) if p.approved => {}
+                // Waiting for this device's approval: keep it.
+                Some(p) if p.on => continue,
+                // Off, deleted or unknown: never upload.
+                _ => {
+                    crate::capture::remove(&shot.path);
+                    continue;
+                }
+            }
+            let Some(f) = cache.projects.get_mut(&shot.project).filter(|f| !f.id.is_empty()) else { continue };
+            // Deleted in the review window a moment ago: skip it.
+            let Ok(bytes) = std::fs::read(&shot.path) else { continue };
+            ensure_token(auth)?;
+            let slot = f.days.get(&shot.day).cloned().unwrap_or_default();
+            let day = ensure_folder(auth, &slot, &shot.day, Some(&f.id.clone()))?;
+            f.days.insert(shot.day.clone(), day.clone());
+            let file = upload_typed(auth, None, &shot.name, &day, SHOT_MIME, &bytes)?;
+            if shot.path.exists() {
+                crate::capture::remove(&shot.path);
+            } else {
+                // Deleted while it was uploading: take it back out of Drive.
+                delete(auth, &file);
+            }
+            sent += 1;
+        }
+        Ok(())
+    })();
+    let cutoff = (crate::model::today() - chrono::Duration::days(KEEP_DAY_IDS)).format("%Y-%m-%d").to_string();
+    for f in cache.projects.values_mut() {
+        f.days.retain(|d, _| *d >= cutoff);
+    }
+    if let Ok(b) = serde_json::to_vec_pretty(&cache) {
+        let _ = std::fs::write(&path, b);
+    }
+    (sent, r.err().or(first_err))
+}
+
+pub fn spawn_upload_shots(mut auth: DriveAuth, projects: Vec<ShotProject>, tx: Sender<Msg>, ctx: eframe::egui::Context) {
+    std::thread::spawn(move || {
+        let (sent, err) = upload_shots(&mut auth, &projects);
+        // An expired sign-in comes back in `err` with the AUTH_EXPIRED prefix.
+        let _ = tx.send(Msg::ShotsUploaded { sent, token: (auth.refresh_token, auth.access_token, auth.expires_at), err });
+        ctx.request_repaint();
+    });
 }
 
 pub fn spawn_connect(auth: DriveAuth, tx: Sender<Msg>, ctx: eframe::egui::Context) {
@@ -615,5 +928,24 @@ mod tests {
     fn dec_survives_non_ascii() {
         assert_eq!(super::dec("%aé"), "%aé");
         assert_eq!(super::dec("a%20b+c"), "a b c");
+    }
+}
+
+#[cfg(test)]
+mod shot_tests {
+    #[test]
+    fn share_lists_normalise() {
+        assert_eq!(super::share_list(" B@x.co, a@x.co;b@x.co  "), vec!["a@x.co", "b@x.co"]);
+        assert!(super::share_list(" , ;").is_empty());
+    }
+
+    #[test]
+    fn readiness_survives_clock_changes() {
+        let r = crate::capture::REVIEW_SECS;
+        assert!(!super::shot_ready(1000, 1000));
+        assert!(!super::shot_ready(1000, 1000 + r - 1));
+        assert!(super::shot_ready(1000, 1000 + r));
+        // Clock set back an hour: don't hold the shot for an hour.
+        assert!(super::shot_ready(1000 + 3600, 1000));
     }
 }

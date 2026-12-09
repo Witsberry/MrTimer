@@ -4,6 +4,7 @@
 mod activity;
 mod app;
 mod brand;
+mod capture;
 mod crash;
 mod instance;
 mod invoice;

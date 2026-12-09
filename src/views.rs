@@ -1587,6 +1587,41 @@ impl App {
                 }
             });
 
+            settings_group(ui, "Work screenshots", |ui| {
+                setting_row(ui, "Take one every", "Only while a work timer runs on a project with screenshots on (turn them on in the project's editor). The exact moment varies.", |ui| {
+                    let mut v = self.settings.shot_every_min;
+                    if w::segmented(ui, &mut v, &[(5, "5 min"), (10, "10 min"), (15, "15 min"), (30, "30 min")]) {
+                        self.settings.shot_every_min = v;
+                        self.touch_settings();
+                    }
+                });
+                let n = self.shot_pending.len();
+                ui.horizontal(|ui| {
+                    if w::button(ui, w::Kind::Subtle, None, "Review screenshots").clicked() {
+                        self.shot_review = true;
+                    }
+                    if w::button(ui, w::Kind::Ghost, None, "Test screenshot").on_hover_text("Takes one and throws it away. Your desktop may ask you to allow it once.").clicked() {
+                        let ctx = ui.ctx().clone();
+                        self.test_screenshot(&ctx);
+                    }
+                    w::muted(ui, if n == 0 { "Nothing waiting to upload".to_owned() } else { format!("{n} waiting to upload") });
+                });
+                if let Some(e) = self.shot_err.clone() {
+                    if e.starts_with(crate::capture::REFUSED) {
+                        ui.add_space(4.0);
+                        ui.add(egui::Label::new(RichText::new("Your desktop blocked screenshots and did not ask you. You can allow them for Mr.Timer here; this saves the same permission as the desktop's own Allow button.").color(p.bad)).wrap());
+                        ui.add_space(6.0);
+                        if w::button(ui, w::Kind::Primary, None, "Allow screenshots").clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.shot_err = None;
+                            self.allow_screenshots(&ctx);
+                        }
+                    } else {
+                        ui.label(RichText::new(e).color(p.bad));
+                    }
+                }
+            });
+
             if crate::updates::repo().is_some() {
                 settings_group(ui, "Updates", |ui| {
                     setting_row(ui, "Check for updates daily", "", |ui| {

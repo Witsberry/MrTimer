@@ -109,6 +109,23 @@ pub fn run(args: &[String]) -> Option<i32> {
                 1
             }
         },
+        // Checks that work screenshots can be taken here; prints only the size.
+        "screenshot-test" => match crate::capture::grab() {
+            Ok(f) => {
+                // Encode as the app would, report the size, keep nothing.
+                let tmp = std::env::temp_dir().join(format!("mrtimer-test-{}", std::process::id()));
+                // SAFETY: single-threaded CLI.
+                unsafe { std::env::set_var("MRTIMER_HOME", &tmp) };
+                let size = crate::capture::save(&f, "test", chrono::Local::now()).ok().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+                let _ = std::fs::remove_dir_all(&tmp);
+                println!("screenshot   ok, {}×{}, {} KB as WebP", f.w, f.h, size / 1024);
+                0
+            }
+            Err(e) => {
+                eprintln!("screenshot   failed: {e}");
+                1
+            }
+        },
         "doctor" => {
             println!("version      {} ({})", env!("CARGO_PKG_VERSION"), crate::updates::TARGET);
             println!("data         {}", store::data_path().display());

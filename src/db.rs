@@ -34,6 +34,8 @@ CREATE TABLE IF NOT EXISTS projects (
     rate     REAL NOT NULL DEFAULT 0,
     currency TEXT NOT NULL DEFAULT '',
     bill_to TEXT NOT NULL DEFAULT '',
+    screenshots INTEGER NOT NULL DEFAULT 0,
+    share_with TEXT NOT NULL DEFAULT '',
     archived INTEGER NOT NULL DEFAULT 0,
     updated  INTEGER NOT NULL,
     deleted  INTEGER NOT NULL DEFAULT 0
@@ -86,6 +88,14 @@ fn init(c: &Connection) -> Result<(), String> {
     // Billing details for invoices. Older readers ignore the extra column.
     if !has_column(c, "projects", "bill_to")? {
         c.execute_batch("ALTER TABLE projects ADD COLUMN bill_to TEXT NOT NULL DEFAULT ''").map_err(e)?;
+    }
+    // Work screenshots per project.
+    if !has_column(c, "projects", "screenshots")? {
+        c.execute_batch(
+            "ALTER TABLE projects ADD COLUMN screenshots INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE projects ADD COLUMN share_with TEXT NOT NULL DEFAULT '';",
+        )
+        .map_err(e)?;
     }
     c.execute_batch(&format!("PRAGMA application_id = {APP_ID}; PRAGMA user_version = {SCHEMA};")).map_err(e)?;
     Ok(())
@@ -156,8 +166,9 @@ pub fn read(c: &Connection) -> Result<Data, String> {
     // Backups from schema 1 have no currency column.
     let cur = if has_column(c, "projects", "currency")? { "currency" } else { "''" };
     let bill = if has_column(c, "projects", "bill_to")? { "bill_to" } else { "''" };
+    let (shots, share) = if has_column(c, "projects", "screenshots")? { ("screenshots", "share_with") } else { ("0", "''") };
     let mut q = c
-        .prepare(&format!("SELECT id, name, client, color, rate, archived, updated, deleted, {cur}, {bill} FROM projects"))
+        .prepare(&format!("SELECT id, name, client, color, rate, archived, updated, deleted, {cur}, {bill}, {shots}, {share} FROM projects"))
         .map_err(e)?;
     d.projects = q
         .query_map([], |r| {
@@ -169,6 +180,8 @@ pub fn read(c: &Connection) -> Result<Data, String> {
                 rate: r.get(4)?,
                 currency: r.get(8)?,
                 bill_to: r.get(9)?,
+                screenshots: r.get(10)?,
+                share_with: r.get(11)?,
                 archived: r.get(5)?,
                 updated: r.get(6)?,
                 deleted: r.get(7)?,
@@ -233,15 +246,15 @@ pub fn write(c: &mut Connection, d: &Data) -> Result<(), String> {
     {
         let mut q = tx
             .prepare_cached(
-                "INSERT INTO projects (id, name, client, color, rate, archived, updated, deleted, currency, bill_to)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO projects (id, name, client, color, rate, archived, updated, deleted, currency, bill_to, screenshots, share_with)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, client = excluded.client, color = excluded.color,
-                   rate = excluded.rate, currency = excluded.currency, bill_to = excluded.bill_to, archived = excluded.archived, updated = excluded.updated, deleted = excluded.deleted
+                   rate = excluded.rate, currency = excluded.currency, bill_to = excluded.bill_to, screenshots = excluded.screenshots, share_with = excluded.share_with, archived = excluded.archived, updated = excluded.updated, deleted = excluded.deleted
                  WHERE excluded.updated >= projects.updated",
             )
             .map_err(e)?;
         for p in &d.projects {
-            q.execute(params![p.id, p.name, p.client, color_str(p.color), p.rate, p.archived, p.updated, p.deleted, p.currency, p.bill_to]).map_err(e)?;
+            q.execute(params![p.id, p.name, p.client, color_str(p.color), p.rate, p.archived, p.updated, p.deleted, p.currency, p.bill_to, p.screenshots, p.share_with]).map_err(e)?;
         }
         let mut q = tx
             .prepare_cached(

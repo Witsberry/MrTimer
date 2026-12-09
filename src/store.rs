@@ -81,6 +81,12 @@ pub struct Settings {
     pub mini_pos: Option<[f32; 2]>,
     pub check_updates: bool,
     pub last_update_check: i64,
+    /// Minutes between work screenshots (projects that have them on).
+    pub shot_every_min: u32,
+    /// Projects whose screenshots the user turned on on this device, with
+    /// the share list they approved. Screenshot settings arrive by sync and
+    /// in backups too; nothing is captured or shared until approved here.
+    pub shot_ok: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -108,6 +114,8 @@ impl Default for Settings {
             mini_pos: None,
             check_updates: true,
             last_update_check: 0,
+            shot_every_min: 10,
+            shot_ok: Default::default(),
         }
     }
 }

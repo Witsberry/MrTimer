@@ -30,6 +30,7 @@ pub enum Icon {
     Chart,
     Apps,
     Gear,
+    Camera,
 }
 
 pub fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
@@ -99,6 +100,11 @@ pub fn paint_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::Cross => {
             p.line_segment([pt(4.0, 4.0), pt(12.0, 12.0)], s);
             p.line_segment([pt(12.0, 4.0), pt(4.0, 12.0)], s);
+        }
+        Icon::Camera => {
+            p.rect_stroke(Rect::from_min_max(pt(1.8, 4.8), pt(14.2, 13.2)), CornerRadius::same((2.4 * u) as u8), s, StrokeKind::Middle);
+            p.add(Shape::line(vec![pt(5.4, 4.8), pt(6.4, 2.9), pt(9.6, 2.9), pt(10.6, 4.8)], s));
+            p.circle_stroke(pt(8.0, 9.0), 2.5 * u, s);
         }
         Icon::Clock => {
             p.circle_stroke(cn, 6.2 * u, s);

@@ -76,6 +76,11 @@ pub struct ProjectEdit {
     pub bill_to: String,
     pub color: [u8; 3],
     pub archived: bool,
+    pub screenshots: bool,
+    /// Emails, comma separated, given view access to the screenshot folder.
+    pub share_with: String,
+    /// Explicit "allow on this computer" for settings made elsewhere.
+    pub approve: bool,
     pub confirm_delete: bool,
     pub err: String,
 }
@@ -160,6 +165,30 @@ pub struct App {
     upd_rx: Receiver<UpdMsg>,
     /// Opening animation start; None once it has played.
     splash: Option<Instant>,
+    /// Work screenshots: results of captures, when the next is due (unix
+    /// seconds), and upload state.
+    shot_tx: Sender<(u64, bool, Result<Option<std::path::PathBuf>, String>)>,
+    shot_rx: Receiver<(u64, bool, Result<Option<std::path::PathBuf>, String>)>,
+    shot_busy: bool,
+    shot_started: Instant,
+    /// Numbers each capture, so a late answer from one given up on is ignored.
+    shot_gen: u64,
+    /// When the next screenshot is due. A monotonic clock: changing the
+    /// system time doesn't skip or delay shots.
+    pub shot_next: Option<Instant>,
+    /// Shots waiting to upload, re-read every few seconds, not every frame.
+    pub shot_pending: Vec<crate::capture::Pending>,
+    shot_pending_at: Option<Instant>,
+    /// Projects' screenshot settings at the last upload run, to notice
+    /// changes that need sharing fixed in Drive.
+    shot_sig: String,
+    shot_upload_busy: bool,
+    shot_upload_last: Instant,
+    pub shot_err: Option<String>,
+    /// The review window is open.
+    pub shot_review: bool,
+    /// Thumbnails for the review window, by file path.
+    shot_tex: std::collections::HashMap<std::path::PathBuf, egui::TextureHandle>,
     #[cfg(debug_assertions)]
     shots: Option<ShotState>,
 }
@@ -207,6 +236,7 @@ impl App {
         let act_flags: Arc<crate::activity::Flags> = Default::default();
         crate::activity::spawn(act_flags.clone(), act_tx, cc.egui_ctx.clone());
         let (upd_tx, upd_rx) = channel();
+        let (shot_tx, shot_rx) = channel();
         crate::updates::cleanup();
 
         let today = model::today();
@@ -263,6 +293,20 @@ impl App {
             update_installed: false,
             upd_tx,
             upd_rx,
+            shot_tx,
+            shot_rx,
+            shot_busy: false,
+            shot_started: Instant::now(),
+            shot_gen: 0,
+            shot_pending: Vec::new(),
+            shot_pending_at: None,
+            shot_sig: String::new(),
+            shot_next: None,
+            shot_upload_busy: false,
+            shot_upload_last: Instant::now(),
+            shot_err: None,
+            shot_review: false,
+            shot_tex: Default::default(),
             splash: (std::env::var_os("MRTIMER_SHOTS").is_none() && std::env::var_os("MRTIMER_NO_SPLASH").is_none()).then(Instant::now),
             #[cfg(debug_assertions)]
             shots: std::env::var("MRTIMER_SHOTS").ok().map(|d| ShotState {
@@ -417,7 +461,7 @@ impl App {
 
     fn poll_background(&mut self, ctx: &egui::Context) {
         while let Ok(m) = self.sync_rx.try_recv() {
-            if !matches!(m, sync::Msg::Holidays(_)) {
+            if !matches!(m, sync::Msg::Holidays(_) | sync::Msg::ShotsUploaded { .. }) {
                 self.sync_busy = false;
             }
             match m {
@@ -438,6 +482,30 @@ impl App {
                     self.settings.last_sync = now_s();
                     self.sync_err = None;
                     self.touch_settings();
+                }
+                sync::Msg::ShotsUploaded { sent, token, err } => {
+                    self.shot_upload_busy = false;
+                    if let Some(e) = &err {
+                        eprintln!("mrtimer: screenshot upload stopped after {sent}: {e}");
+                    }
+                    // Only for the same sign-in: the user may have disconnected
+                    // or switched accounts while it ran.
+                    let d = &mut self.settings.drive;
+                    let (refresh, access, expires) = token;
+                    if refresh == d.refresh_token && !d.refresh_token.is_empty() && expires > d.expires_at && !access.is_empty() {
+                        (d.access_token, d.expires_at) = (access, expires);
+                    }
+                    self.shot_pending_at = None;
+                    if sent > 0 {
+                        self.shot_tex.clear();
+                    }
+                    match err {
+                        Some(e) if e.starts_with(sync::AUTH_EXPIRED) => {
+                            self.shot_err = Some("Google sign-in expired. Connect again in Settings to upload screenshots.".into());
+                        }
+                        Some(e) => self.shot_err = Some(format!("Screenshot upload: {e}")),
+                        None => self.shot_err = None,
+                    }
                 }
                 sync::Msg::Holidays(r) => {
                     self.holiday_busy = false;
@@ -664,6 +732,9 @@ impl App {
                 bill_to: p.bill_to.clone(),
                 color: p.color,
                 archived: p.archived,
+                screenshots: p.screenshots,
+                share_with: p.share_with.clone(),
+                approve: false,
                 confirm_delete: false,
                 err: String::new(),
             },
@@ -676,6 +747,9 @@ impl App {
                 bill_to: String::new(),
                 color: model::PALETTE[self.data.live_projects().count() % model::PALETTE.len()],
                 archived: false,
+                screenshots: false,
+                share_with: String::new(),
+                approve: false,
                 confirm_delete: false,
                 err: String::new(),
             },
@@ -952,6 +1026,7 @@ impl App {
         let now = now_s();
         let dark = ui.visuals().dark_mode;
         let rec = running.as_ref().map(|e| e.kind) == Some(Kind::Work);
+        let shots_on = self.shot_project().is_some();
         let frame = egui::Frame::new()
             .fill(p.surface)
             .stroke(if rec { Stroke::new(1.5, p.rec.gamma_multiply(0.6)) } else if dark { Stroke::new(1.0, p.line) } else { Stroke::NONE })
@@ -974,7 +1049,7 @@ impl App {
                             self.touch();
                         }
                         let mut note = e.note.clone();
-                        let r = w::field(ui, &mut note, "Add a note…", (ui.available_width() - 330.0).max(80.0));
+                        let r = w::field(ui, &mut note, "Add a note…", (ui.available_width() - if shots_on { 366.0 } else { 330.0 }).max(80.0));
                         if r.changed() {
                             if let Some(x) = self.data.entry_mut(&e.id) {
                                 x.note = note;
@@ -991,6 +1066,21 @@ impl App {
                             }
                             if w::button(ui, w::Kind::Subtle, Some(Icon::Cup), "Break").on_hover_text("B").clicked() {
                                 self.start_break();
+                            }
+                            if shots_on {
+                                let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), egui::Sense::click());
+                                let c = if resp.hovered() { p.text } else { p.muted };
+                                w::paint_icon(ui.painter(), r.shrink(6.0), Icon::Camera, c);
+                                let tip = match self.shot_next {
+                                    Some(t) => format!(
+                                        "Screenshots on, next around {}. Click to review.",
+                                        self.fmt_ts(now + t.saturating_duration_since(Instant::now()).as_secs() as i64)
+                                    ),
+                                    None => "Screenshots on. Click to review.".to_owned(),
+                                };
+                                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+                                    self.shot_review = true;
+                                }
                             }
                             ui.add_space(6.0);
                             ui.label(RichText::new(timefmt::hms(e.secs(now))).font(theme::mono(24.0)).color(p.text));
@@ -1670,12 +1760,52 @@ impl App {
                     }
                 });
                 ui.end_row();
+                w::muted(ui, "Screenshots");
+                ui.horizontal(|ui| {
+                    w::switch(ui, &mut ed.screenshots);
+                    w::muted(ui, format!("every {} min while the timer runs", self.settings.shot_every_min));
+                });
+                ui.end_row();
+                if ed.screenshots {
+                    w::muted(ui, "Share with");
+                    w::field(ui, &mut ed.share_with, "client@company.com", 280.0)
+                        .on_hover_text("Emails, separated by commas. They get view access to this project's screenshot folder in your Google Drive.");
+                    ui.end_row();
+                }
                 if ed.id.is_some() {
                     w::muted(ui, "Archived");
                     w::switch(ui, &mut ed.archived);
                     ui.end_row();
                 }
             });
+            let stored = ed.id.as_ref().and_then(|id| self.data.project(&Some(id.clone())));
+            let unchanged = stored.is_some_and(|pr| pr.screenshots == ed.screenshots && sync::share_list(&pr.share_with) == sync::share_list(&ed.share_with));
+            let pending_ok = stored.is_some_and(|pr| pr.screenshots && !self.shots_allowed(pr));
+            if ed.screenshots && pending_ok && unchanged {
+                ui.add_space(6.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("These screenshot settings came from another device or a backup. Nothing is captured or shared from this computer until you allow it.")
+                            .color(p.warn)
+                            .size(12.5),
+                    )
+                    .wrap(),
+                );
+                ui.horizontal(|ui| {
+                    w::switch(ui, &mut ed.approve);
+                    let who = if ed.share_with.trim().is_empty() { "no one".to_owned() } else { ed.share_with.trim().to_owned() };
+                    ui.add(egui::Label::new(format!("Allow on this computer, shared with {who}")).wrap());
+                });
+            }
+            if ed.screenshots {
+                ui.add_space(4.0);
+                let note = if self.drive_connected() {
+                    "Saved to Mr.Timer/Screenshots in your Google Drive. You can review and delete each one for 2 minutes before it uploads."
+                } else {
+                    "Connect Google Drive in Settings to upload them. Until then they wait on this computer."
+                };
+                ui.add(egui::Label::new(RichText::new(note).color(p.muted).size(12.5)).wrap());
+            }
             if !ed.err.is_empty() {
                 ui.add_space(6.0);
                 ui.label(RichText::new(&ed.err).color(p.bad));
@@ -1714,6 +1844,10 @@ impl App {
                 pr.deleted = true;
                 pr.updated = model::now_ms();
             }
+            if let Some(id) = &ed.id {
+                self.settings.shot_ok.remove(id);
+                self.touch_settings();
+            }
             self.proj_open = None;
             self.touch();
             return;
@@ -1721,8 +1855,16 @@ impl App {
         if save {
             let name = ed.name.trim().to_owned();
             let clash = self.data.find_project_by_name(&name).map(|p| Some(&p.id) != ed.id.as_ref()).unwrap_or(false);
+            let bad_email = ed
+                .share_with
+                .split([',', ';', ' '])
+                .map(str::trim)
+                .find(|e| !e.is_empty() && !valid_email(e))
+                .map(str::to_owned);
             if name.is_empty() {
                 ed.err = "Give the project a name".into();
+            } else if let Some(e) = bad_email.filter(|_| ed.screenshots) {
+                ed.err = format!("\"{e}\" is not an email address");
             } else if clash {
                 ed.err = "A project with this name exists".into();
             } else {
@@ -1730,6 +1872,9 @@ impl App {
                     Some(id) => id.clone(),
                     None => self.data.add_project(&name),
                 };
+                let was_allowed = self.data.project(&Some(id.clone())).is_some_and(|p| self.shots_allowed(p));
+                let unchanged_before = ed.id.is_some()
+                    && self.data.project(&Some(id.clone())).is_some_and(|pr| pr.screenshots == ed.screenshots && sync::share_list(&pr.share_with) == sync::share_list(&ed.share_with));
                 if let Some(pr) = self.data.project_mut(&id) {
                     pr.name = name;
                     pr.client = ed.client.trim().to_owned();
@@ -1738,8 +1883,23 @@ impl App {
                     pr.bill_to = ed.bill_to.trim().to_owned();
                     pr.color = ed.color;
                     pr.archived = ed.archived;
+                    pr.screenshots = ed.screenshots;
+                    pr.share_with = ed.share_with.split([',', ';', ' ']).map(str::trim).filter(|e| !e.is_empty()).collect::<Vec<_>>().join(", ");
                     pr.updated = model::now_ms();
                 }
+                // Consent on this device: the user turned screenshots on or
+                // changed the list here, or allowed settings made elsewhere.
+                // Saving other fields alone approves nothing.
+                let share = self.data.project(&Some(id.clone())).map(|p| p.share_with.clone()).unwrap_or_default();
+                if !ed.screenshots {
+                    self.settings.shot_ok.remove(&id);
+                } else if !unchanged_before || ed.approve || was_allowed {
+                    self.settings.shot_ok.insert(id.clone(), share);
+                    if !was_allowed {
+                        self.test_screenshot(ctx);
+                    }
+                }
+                self.touch_settings();
                 self.touch();
                 return;
             }
@@ -1747,6 +1907,251 @@ impl App {
         if !close {
             self.proj_edit = Some(ed);
         }
+    }
+
+    // ---------- work screenshots ----------
+
+    /// Screenshots on for this project, and approved on this device with
+    /// exactly its current share list.
+    pub fn shots_allowed(&self, p: &model::Project) -> bool {
+        p.screenshots && !p.deleted && self.settings.shot_ok.get(&p.id) == Some(&p.share_with)
+    }
+
+    /// The running work entry's project, when it takes screenshots.
+    fn shot_project(&self) -> Option<&model::Project> {
+        let e = self.data.running().filter(|e| e.kind == Kind::Work)?;
+        self.data.project(&e.project).filter(|p| self.shots_allowed(p))
+    }
+
+    /// Takes a screenshot when one is due and uploads reviewed ones.
+    fn work_shots(&mut self, ctx: &egui::Context) {
+        while let Ok((generation, test, r)) = self.shot_rx.try_recv() {
+            if generation != self.shot_gen {
+                continue;
+            }
+            self.shot_busy = false;
+            self.shot_pending_at = None;
+            match r {
+                Ok(_) => {
+                    self.shot_err = None;
+                    if test {
+                        self.notify("Screenshots work on this computer");
+                    }
+                }
+                Err(e) => {
+                    if self.shot_err.as_ref() != Some(&e) {
+                        self.notify_err(format!("Screenshot: {e}"));
+                    }
+                    self.shot_err = Some(e);
+                }
+            }
+        }
+        // A capture that never answers is given up after 2 minutes.
+        if self.shot_busy && self.shot_started.elapsed().as_secs() > 120 {
+            self.shot_busy = false;
+            self.shot_gen += 1;
+        }
+        // An approval holds only for the exact settings approved: a share
+        // list changed elsewhere, or a project deleted or turned off, drops
+        // it, so changing it back later doesn't quietly re-approve it.
+        let stale: Vec<String> = self
+            .settings
+            .shot_ok
+            .iter()
+            .filter(|(id, share)| !self.data.projects.iter().any(|p| &&p.id == id && p.screenshots && !p.deleted && &&p.share_with == share))
+            .map(|(id, _)| id.clone())
+            .collect();
+        if !stale.is_empty() {
+            for id in stale {
+                self.settings.shot_ok.remove(&id);
+            }
+            self.touch_settings();
+        }
+        if self.shot_pending_at.is_none_or(|t| t.elapsed().as_secs() >= 3) {
+            self.shot_pending = crate::capture::pending();
+            self.shot_pending_at = Some(Instant::now());
+        }
+        // Debug screenshot runs show demo data: never capture the real screen.
+        if self.taking_shots() {
+            return;
+        }
+        match self.shot_project().map(|p| p.id.clone()) {
+            Some(pid) => {
+                let every = self.settings.shot_every_min.clamp(1, 240) as u64 * 60;
+                let due = *self.shot_next.get_or_insert_with(|| Instant::now() + std::time::Duration::from_secs(jitter(every as i64) as u64));
+                if Instant::now() >= due {
+                    self.shot_next = Some(Instant::now() + std::time::Duration::from_secs(jitter(every as i64) as u64));
+                    self.start_capture(ctx, Some(pid));
+                } else {
+                    ctx.request_repaint_after(due - Instant::now());
+                }
+            }
+            None => self.shot_next = None,
+        }
+        // Upload when shots are ready, when a project's screenshot settings
+        // changed (sharing to fix), and every few hours to recheck sharing.
+        if self.drive_connected() && !self.shot_upload_busy && self.shot_upload_last.elapsed().as_secs() >= 60 {
+            let projects: Vec<sync::ShotProject> = self
+                .data
+                .projects
+                .iter()
+                .filter(|p| p.screenshots || !p.share_with.is_empty())
+                .map(|p| {
+                    let on = p.screenshots && !p.deleted;
+                    sync::ShotProject {
+                        id: p.id.clone(),
+                        name: p.name.clone(),
+                        on,
+                        share: if on { sync::share_list(&p.share_with) } else { Vec::new() },
+                        approved: self.shots_allowed(p),
+                    }
+                })
+                .collect();
+            let sig = projects.iter().map(|p| format!("{}|{}|{}|{}|{}", p.id, p.name, p.on, p.approved, p.share.join(","))).collect::<Vec<_>>().join(";");
+            let now = now_s();
+            let ready = self.shot_pending.iter().any(|p| sync::shot_ready(p.modified, now));
+            let changed = sig != self.shot_sig;
+            let recheck = !projects.is_empty() && self.shot_upload_last.elapsed().as_secs() >= 6 * 3600;
+            if ready || changed || recheck {
+                self.shot_upload_last = Instant::now();
+                self.shot_upload_busy = true;
+                self.shot_sig = sig;
+                sync::spawn_upload_shots(self.settings.drive.clone(), projects, self.sync_tx.clone(), ctx.clone());
+            }
+        }
+        // Come back to upload even when nothing else repaints the window.
+        if self.drive_connected() && !self.shot_upload_busy {
+            ctx.request_repaint_after(std::time::Duration::from_secs(61));
+        }
+    }
+
+    /// Captures on a worker thread: saved for `project`, or, with `None`,
+    /// thrown away (a test).
+    fn start_capture(&mut self, ctx: &egui::Context, project: Option<String>) {
+        if self.shot_busy {
+            return;
+        }
+        self.shot_busy = true;
+        self.shot_started = Instant::now();
+        self.shot_gen += 1;
+        let (generation, tx, ctx) = (self.shot_gen, self.shot_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let test = project.is_none();
+            let r = match project {
+                // Nothing to show while the screen is locked.
+                Some(_) if crate::platform::screen_locked() == Some(true) => Ok(None),
+                Some(pid) => crate::capture::grab().and_then(|f| crate::capture::save(&f, &pid, chrono::Local::now())).map(Some),
+                None => crate::capture::grab().map(|_| None),
+            };
+            let _ = tx.send((generation, test, r));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Takes a screenshot and throws it away, to check it works. On GNOME
+    /// this is when the desktop may ask for permission.
+    pub fn test_screenshot(&mut self, ctx: &egui::Context) {
+        self.start_capture(ctx, None);
+    }
+
+    /// Saves the desktop permission (off the UI thread: D-Bus can hang),
+    /// then tests.
+    pub fn allow_screenshots(&mut self, ctx: &egui::Context) {
+        if self.shot_busy {
+            return;
+        }
+        self.shot_busy = true;
+        self.shot_started = Instant::now();
+        self.shot_gen += 1;
+        let (generation, tx, ctx) = (self.shot_gen, self.shot_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let r = crate::capture::allow().and_then(|()| crate::capture::grab()).map(|_| None);
+            let _ = tx.send((generation, true, r));
+            ctx.request_repaint();
+        });
+    }
+
+    fn shot_review_modal(&mut self, ctx: &egui::Context) {
+        if !self.shot_review {
+            return;
+        }
+        let p = pal(ctx);
+        // Newest first; the list is re-read every few seconds, not per frame.
+        const SHOWN: usize = 60;
+        let list: Vec<crate::capture::Pending> = self.shot_pending.iter().rev().take(SHOWN).cloned().collect();
+        let more = self.shot_pending.len().saturating_sub(SHOWN);
+        let now = now_s();
+        // Thumbnails decode a few per frame so opening never stalls.
+        let mut decode_budget = 3;
+        let mut delete = None;
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::unique("shot-review")).backdrop_color(Color32::from_black_alpha(140)).frame(w::modal_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(600.0);
+            ui.label(RichText::new("Screenshots waiting to upload").font(theme::fx(20.0)));
+            ui.add_space(6.0);
+            let to = if self.drive_connected() { "Mr.Timer/Screenshots in your Google Drive" } else { "Google Drive once you connect it in Settings" };
+            ui.add(egui::Label::new(RichText::new(format!("Each one waits 2 minutes so you can delete anything private, then goes to {to}.")).color(p.muted)).wrap());
+            ui.add_space(12.0);
+            if list.is_empty() {
+                w::empty_state(ui, Icon::Camera, "Nothing waiting", "New screenshots show up here first.");
+            }
+            egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 300.0).max(200.0)).show(ui, |ui| {
+                for shot in &list {
+                    ui.horizontal(|ui| {
+                        if !self.shot_tex.contains_key(&shot.path) && decode_budget > 0 {
+                            decode_budget -= 1;
+                            let f = crate::capture::thumbnail(&shot.path).unwrap_or(crate::capture::Frame { w: 16, h: 9, rgba: vec![0; 16 * 9 * 4] });
+                            let tex = ctx.load_texture(shot.path.to_string_lossy(), egui::ColorImage::from_rgba_unmultiplied([f.w as usize, f.h as usize], &f.rgba), egui::TextureOptions::LINEAR);
+                            self.shot_tex.insert(shot.path.clone(), tex);
+                        }
+                        match self.shot_tex.get(&shot.path) {
+                            Some(tex) => {
+                                let size = tex.resolution_vec2();
+                                let h = 180.0 * size.y / size.x.max(1.0);
+                                ui.add(egui::Image::new((tex.id(), vec2(180.0, h))).corner_radius(CornerRadius::same(8)));
+                            }
+                            None => {
+                                let (r, _) = ui.allocate_exact_size(vec2(180.0, 101.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, CornerRadius::same(8), p.raised);
+                            }
+                        }
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            let name = self.data.project(&Some(shot.project.clone())).map_or("Deleted project", |p| p.name.as_str());
+                            ui.label(RichText::new(name).font(theme::fm(14.0)));
+                            w::muted(ui, format!("{} · {}", shot.day, shot.name.trim_end_matches(".webp").replace('-', ":")));
+                            let left = if sync::shot_ready(shot.modified, now) { 0 } else { crate::capture::REVIEW_SECS - (now - shot.modified) };
+                            w::muted(ui, if left > 0 { format!("Uploads in {left} s") } else if self.drive_connected() { "Uploading soon".into() } else { "Not uploaded: connect Google Drive in Settings".into() });
+                            ui.add_space(4.0);
+                            if w::button(ui, w::Kind::Danger, Some(Icon::Trash), "Delete").clicked() {
+                                delete = Some(shot.path.clone());
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                }
+                if more > 0 {
+                    w::muted(ui, format!("and {more} older"));
+                }
+            });
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(ui, w::Kind::Primary, None, "Done").clicked() {
+                    close = true;
+                }
+            });
+        });
+        if let Some(path) = delete {
+            crate::capture::remove(&path);
+            self.shot_tex.remove(&path);
+            self.shot_pending.retain(|x| x.path != path);
+        }
+        if close || resp.should_close() {
+            self.shot_review = false;
+            self.shot_tex.clear();
+        }
+        // Count down the "uploads in" times.
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
 
     fn toast_ui(&mut self, ctx: &egui::Context) {
@@ -1849,6 +2254,7 @@ impl eframe::App for App {
             self.show_window(ctx);
         }
         self.persist(false);
+        self.work_shots(ctx);
         #[cfg(debug_assertions)]
         self.shots_tick(ctx);
         if self.usage_dirty && self.last_usage_save.elapsed().as_secs() > 60 {
@@ -1908,6 +2314,7 @@ impl eframe::App for App {
 
         self.entry_modal(&ctx);
         self.project_modal(&ctx);
+        self.shot_review_modal(&ctx);
         self.invoice_modal(&ctx);
         self.toast_ui(&ctx);
         self.mini_window(&ctx);
@@ -2474,3 +2881,40 @@ impl App {
     }
 }
 
+/// Loose check: something@something.tld, no spaces.
+fn valid_email(e: &str) -> bool {
+    match e.split_once('@') {
+        Some((user, host)) => !user.is_empty() && host.contains('.') && !host.starts_with('.') && !host.ends_with('.') && !e.contains(char::is_whitespace),
+        None => false,
+    }
+}
+
+/// A wait around `every` seconds (half to one and a half times), so the
+/// moment of the next screenshot can't be predicted.
+fn jitter(every: i64) -> i64 {
+    let mut b = [0u8; 8];
+    let _ = getrandom::fill(&mut b);
+    every / 2 + (u64::from_le_bytes(b) % every.max(1) as u64) as i64
+}
+
+#[cfg(test)]
+mod shot_tests {
+    #[test]
+    fn email_check() {
+        for ok in ["a@b.co", "first.last+tag@company.com.au"] {
+            assert!(super::valid_email(ok), "{ok}");
+        }
+        for bad in ["", "a", "@b.co", "a@b", "a@.co", "a@b.", "a b@c.co"] {
+            assert!(!super::valid_email(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn jitter_stays_near_interval() {
+        for _ in 0..200 {
+            let j = super::jitter(600);
+            assert!((300..900).contains(&j), "{j}");
+        }
+        assert_eq!(super::jitter(0), 0);
+    }
+}

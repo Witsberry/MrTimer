@@ -52,6 +52,12 @@ pub struct Project {
     /// Billing details for invoices: client's address, email, tax ID.
     #[serde(default)]
     pub bill_to: String,
+    /// Take work screenshots while the timer runs on this project.
+    #[serde(default)]
+    pub screenshots: bool,
+    /// Emails (comma separated) the project's screenshot folder is shared with.
+    #[serde(default)]
+    pub share_with: String,
     #[serde(default)]
     pub archived: bool,
     pub updated: i64,
@@ -437,6 +443,8 @@ impl Data {
             rate: 0.0,
             currency: String::new(),
             bill_to: String::new(),
+            screenshots: false,
+            share_with: String::new(),
             archived: false,
             updated: now_ms(),
             deleted: false,

@@ -124,6 +124,8 @@ Your data stays when you remove the app. Delete the data folder too to remove ev
 - **Menu bar / tray**: elapsed time, start/stop, break and recent projects. Closing the window keeps it running.
 - **App usage** (opt-in): which apps were in front while you worked, stored locally only.
   X11, Windows, macOS, Sway, Hyprland, and GNOME with the *Focused Window D-Bus* extension.
+- **Work screenshots** (opt-in, per project): proof of work for clients who pay by the hour, uploaded to a
+  Drive folder shared with them. See [Work screenshots](#work-screenshots).
 - **Automatic updates** from GitHub Releases, checked against a SHA-256 before the binary is swapped.
 - Dark and light themes, 12/24-hour clock, interface scaling.
 
@@ -164,6 +166,48 @@ Release builds carry Mr.Timer's own Google client, taken from the GitHub Actions
 `MRTIMER_GOOGLE_CLIENT_ID` and `MRTIMER_GOOGLE_CLIENT_SECRET` at build time. For a local build, export the same two
 variables before `cargo build`, or put them in `google-client.env` (ignored by git) as `NAME=value` lines. A build without them, or anyone who prefers their own Google Cloud project, can paste
 a Desktop-app OAuth client under **Use your own Google Cloud client (advanced)**.
+
+## Work screenshots
+
+For freelancers and contractors whose clients want to see the work behind the hours. Off by default; turned on
+per project.
+
+**For you, the freelancer**
+
+1. Connect Google Drive (Settings → Google Drive sync).
+2. Open the project, turn on **Screenshots**, and type your client's email under **Share with**.
+3. Pick how often in Settings → Work screenshots (5, 10, 15 or 30 minutes). The exact moment varies.
+
+- Shots are taken only while a work timer runs on that project. Never on a break, with the timer stopped, or
+  while the screen is locked.
+- A camera icon in the timer bar shows they are on. Click it to see what is waiting.
+- Every shot waits **2 minutes** on your computer first. Delete any that caught something private and it never
+  leaves your machine.
+- They are saved as WebP, about 60 KB each (about 3 MB for an 8-hour day at 10 minutes).
+- Offline, they wait and upload when you are back online. Up to 2000 are kept, oldest dropped first.
+- Turning screenshots on syncs to your other computers, but each computer only starts after you save the project
+  there yourself. A restored backup can't turn them on either.
+- Turning screenshots off, or deleting the project, discards anything not yet uploaded.
+
+**For your client or employer**
+
+- You get an email from Google Drive: *"… shared a folder with you"*. It also appears in your Drive under
+  **Shared with me**.
+- Inside: one folder per day (`2026-12-09`), one picture per shot named by the time it was taken (`14-05-32.webp`).
+- You can view and download. You can't change or delete anything.
+- The files live in your freelancer's Google Drive, not on Witsberry's servers or anyone else's. If they remove your
+  email from the project, your access ends.
+
+Folder layout in the freelancer's Drive: `Mr.Timer/Screenshots/<project>/<date>/<time>.webp`.
+
+**Permissions per system**
+
+- **Linux (Wayland)**: the desktop's screenshot portal. GNOME may refuse without asking; Settings → Work
+  screenshots then shows **Allow screenshots**, which saves the same permission as the desktop's own Allow button.
+  Undo with `flatpak permission-remove screenshot screenshot mrtimer`. **Settings → Test screenshot** checks it.
+- **Linux (X11)** and **Windows**: no permission needed.
+- **macOS**: System Settings → Privacy & Security → **Screen Recording**, allow Mr.Timer. Until then macOS saves only
+  the desktop background.
 
 ## Linux on Wayland
 
