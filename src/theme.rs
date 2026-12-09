@@ -1,8 +1,8 @@
 //! Visual system: tokens, fonts and egui style.
 //!
-//! Direction: quiet, typographic, instrument-like. Neutral graphite surfaces,
-//! hairline borders, one signal color for "recording". Color is reserved for
-//! data (projects), never for decoration.
+//! Direction: an instrument with a pulse. Deep ink surfaces and hairline
+//! borders, the brand coral for "recording" and primary actions, and a small
+//! set of vivid signal colors that give each figure its own identity.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow, Stroke, TextStyle,
@@ -29,26 +29,38 @@ pub struct Pal {
     pub bad: Color32,
     pub invert_bg: Color32,
     pub invert_fg: Color32,
+    /// Brand coral: primary actions, selection, focus.
+    pub accent: Color32,
+    pub on_accent: Color32,
+    /// Signal colors for figures and tiles.
+    pub cyan: Color32,
+    pub violet: Color32,
+    pub pink: Color32,
 }
 
 pub const DARK: Pal = Pal {
-    bg: Color32::from_rgb(13, 14, 16),
-    panel: Color32::from_rgb(17, 18, 21),
-    surface: Color32::from_rgb(22, 24, 27),
-    raised: Color32::from_rgb(30, 32, 36),
-    hover: Color32::from_rgb(36, 39, 44),
-    line: Color32::from_rgb(36, 38, 43),
-    line_strong: Color32::from_rgb(52, 55, 62),
-    text: Color32::from_rgb(234, 235, 237),
-    muted: Color32::from_rgb(142, 147, 156),
-    faint: Color32::from_rgb(92, 97, 106),
+    bg: Color32::from_rgb(12, 13, 17),
+    panel: Color32::from_rgb(16, 17, 22),
+    surface: Color32::from_rgb(21, 23, 29),
+    raised: Color32::from_rgb(29, 32, 39),
+    hover: Color32::from_rgb(36, 39, 48),
+    line: Color32::from_rgb(34, 37, 45),
+    line_strong: Color32::from_rgb(52, 56, 67),
+    text: Color32::from_rgb(237, 238, 242),
+    muted: Color32::from_rgb(146, 151, 164),
+    faint: Color32::from_rgb(94, 99, 112),
     rec: Color32::from_rgb(255, 92, 57),
-    brk: Color32::from_rgb(229, 182, 84),
-    good: Color32::from_rgb(86, 204, 140),
-    warn: Color32::from_rgb(229, 182, 84),
-    bad: Color32::from_rgb(240, 98, 98),
-    invert_bg: Color32::from_rgb(238, 239, 241),
-    invert_fg: Color32::from_rgb(13, 14, 16),
+    brk: Color32::from_rgb(242, 181, 68),
+    good: Color32::from_rgb(64, 214, 145),
+    warn: Color32::from_rgb(242, 181, 68),
+    bad: Color32::from_rgb(255, 99, 110),
+    invert_bg: Color32::from_rgb(240, 241, 244),
+    invert_fg: Color32::from_rgb(12, 13, 17),
+    accent: Color32::from_rgb(255, 92, 57),
+    on_accent: Color32::from_rgb(255, 255, 255),
+    cyan: Color32::from_rgb(56, 200, 240),
+    violet: Color32::from_rgb(156, 124, 255),
+    pink: Color32::from_rgb(255, 102, 170),
 };
 
 pub const LIGHT: Pal = Pal {
@@ -69,6 +81,11 @@ pub const LIGHT: Pal = Pal {
     bad: Color32::from_rgb(210, 60, 60),
     invert_bg: Color32::from_rgb(22, 23, 26),
     invert_fg: Color32::from_rgb(247, 247, 245),
+    accent: Color32::from_rgb(240, 74, 40),
+    on_accent: Color32::from_rgb(255, 255, 255),
+    cyan: Color32::from_rgb(8, 145, 190),
+    violet: Color32::from_rgb(112, 76, 230),
+    pink: Color32::from_rgb(220, 50, 130),
 };
 
 pub fn pal(ctx: &egui::Context) -> Pal {
@@ -92,6 +109,9 @@ pub fn fm(size: f32) -> FontId {
 }
 pub fn fb(size: f32) -> FontId {
     FontId::new(size, semibold())
+}
+pub fn witsberry(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("witsberry".into()))
 }
 pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
@@ -124,6 +144,8 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("geist-medium", include_bytes!("../assets/fonts/Geist-Medium.ttf"));
     add("geist-semibold", include_bytes!("../assets/fonts/Geist-SemiBold.ttf"));
     add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Medium.ttf"));
+    // Witsberry's wordmark face, cut down to basic Latin (12 KB).
+    add("archivo-wb", include_bytes!("../assets/fonts/Archivo-Witsberry.ttf"));
     let fallback = system_fallback().map(|b| {
         defs.font_data.insert("fallback".into(), Arc::new(FontData::from_owned(b)));
         "fallback".to_string()
@@ -137,6 +159,7 @@ pub fn install_fonts(ctx: &egui::Context) {
     defs.families.insert(medium(), fam("geist-medium"));
     defs.families.insert(semibold(), fam("geist-semibold"));
     defs.families.insert(FontFamily::Monospace, fam("geist-mono"));
+    defs.families.insert(FontFamily::Name("witsberry".into()), vec!["archivo-wb".into()]);
     ctx.set_fonts(defs);
 }
 
@@ -175,9 +198,9 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         v.extreme_bg_color = p.surface;
         v.text_edit_bg_color = Some(p.surface);
         v.faint_bg_color = p.panel;
-        v.hyperlink_color = p.text;
-        v.selection.bg_fill = p.rec.gamma_multiply(0.35);
-        v.selection.stroke = Stroke::new(1.0, p.rec);
+        v.hyperlink_color = p.accent;
+        v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+        v.selection.stroke = Stroke::new(1.0, p.accent);
         v.warn_fg_color = p.warn;
         v.error_fg_color = p.bad;
         v.button_frame = true;

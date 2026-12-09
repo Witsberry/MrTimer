@@ -224,15 +224,6 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, items: &[(T, &
 }
 
 /// A labelled figure: small caption over a large number.
-pub fn stat(ui: &mut Ui, caption: &str, value: &str, color: Option<Color32>) {
-    let p = pal(ui.ctx());
-    ui.vertical(|ui| {
-        ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(egui::RichText::new(caption).font(theme::f(12.0)).color(p.muted));
-        ui.label(egui::RichText::new(value).font(theme::mono(20.0)).color(color.unwrap_or(p.text)));
-    });
-}
-
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let p = pal(ui.ctx());
     egui::Frame::new()
@@ -294,3 +285,114 @@ pub fn rounded_bar(ui: &Ui, r: Rect, frac: f32, c: Color32, track: Color32) {
     }
 }
 
+
+/// A date button that opens a month calendar. Returns true when the date
+/// changed. Days after `max` (if given) are disabled.
+pub fn date_picker(ui: &mut Ui, salt: &str, date: &mut chrono::NaiveDate, monday_first: bool, max: Option<chrono::NaiveDate>) -> bool {
+    use chrono::{Datelike, Duration, NaiveDate};
+    let p = pal(ui.ctx());
+    let label = date.format("%a %-d %b %Y").to_string();
+    let (rect, resp) = ui.allocate_exact_size(vec2(170.0, 32.0), Sense::click());
+    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    let hov = resp.hovered();
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(R),
+        if hov { p.hover } else { p.raised },
+        Stroke::new(1.0, if hov { p.line_strong } else { p.line }),
+        StrokeKind::Inside,
+    );
+    // Small calendar glyph.
+    let g = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), vec2(12.0, 11.0));
+    ui.painter().rect_stroke(g, CornerRadius::same(2), Stroke::new(1.4, p.muted), StrokeKind::Inside);
+    ui.painter().hline(g.x_range(), g.top() + 3.5, Stroke::new(1.4, p.muted));
+    ui.painter().text(pos2(rect.left() + 30.0, rect.center().y), Align2::LEFT_CENTER, label, theme::fm(13.0), p.text);
+
+    let state_id = ui.make_persistent_id(("date-picker-month", salt));
+    let mut changed = false;
+    egui::Popup::menu(&resp)
+        .id(ui.make_persistent_id(("date-picker", salt)))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            let mut month: NaiveDate = ui.data(|d| d.get_temp(state_id)).unwrap_or_else(|| date.with_day(1).unwrap());
+            ui.set_width(252.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(month.format("%B %Y").to_string()).font(theme::fm(13.5)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button(ui, Icon::Right, "Next month").clicked() {
+                        month = crate::model::add_months(month, 1);
+                    }
+                    if icon_button(ui, Icon::Left, "Previous month").clicked() {
+                        month = crate::model::add_months(month, -1);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let cell = 36.0;
+            let names = if monday_first { ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] } else { ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"] };
+            let (hr, _) = ui.allocate_exact_size(vec2(cell * 7.0, 20.0), Sense::hover());
+            for (i, n) in names.iter().enumerate() {
+                ui.painter().text(pos2(hr.left() + cell * (i as f32 + 0.5), hr.center().y), Align2::CENTER_CENTER, *n, theme::f(11.0), p.faint);
+            }
+            let first = month;
+            let offset = if monday_first { first.weekday().num_days_from_monday() } else { first.weekday().num_days_from_sunday() } as i64;
+            let start = first - Duration::days(offset);
+            let today = crate::model::today();
+            for row in 0..6 {
+                let (rr, _) = ui.allocate_exact_size(vec2(cell * 7.0, cell - 4.0), Sense::hover());
+                for col in 0..7 {
+                    let d = start + Duration::days(row * 7 + col);
+                    let r = Rect::from_min_size(pos2(rr.left() + cell * col as f32, rr.top()), vec2(cell, cell - 4.0)).shrink(2.0);
+                    let disabled = max.is_some_and(|m| d > m);
+                    let resp = ui.interact(r, state_id.with((row, col)), if disabled { Sense::hover() } else { Sense::click() });
+                    let sel = d == *date;
+                    let bg = if sel {
+                        p.accent
+                    } else if resp.hovered() && !disabled {
+                        p.hover
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    ui.painter().rect_filled(r, CornerRadius::same(8), bg);
+                    let fg = if sel {
+                        p.on_accent
+                    } else if disabled {
+                        p.line_strong
+                    } else if d.month() != month.month() {
+                        p.faint
+                    } else {
+                        p.text
+                    };
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, d.day().to_string(), theme::fm(12.5), fg);
+                    if d == today && !sel {
+                        ui.painter().circle_filled(pos2(r.center().x, r.bottom() - 4.0), 1.8, p.accent);
+                    }
+                    if resp.clicked() {
+                        *date = d;
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (label, d) in [("Today", today), ("Yesterday", today - Duration::days(1))] {
+                    if button(ui, Kind::Subtle, None, label).clicked() {
+                        *date = d;
+                        changed = true;
+                        ui.close();
+                    }
+                }
+            });
+            ui.data_mut(|dm| dm.insert_temp(state_id, month));
+        });
+    if changed {
+        ui.data_mut(|dm| dm.insert_temp(state_id, date.with_day(1).unwrap()));
+    }
+    if !egui::Popup::is_id_open(ui.ctx(), ui.make_persistent_id(("date-picker", salt))) && !changed {
+        ui.data_mut(|dm| dm.insert_temp(state_id, date.with_day(1).unwrap()));
+    }
+    changed
+}
