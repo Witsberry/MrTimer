@@ -11,7 +11,6 @@ fn esc(s: &str) -> String {
 
 pub fn html(d: &Data, a: i64, b: i64, title: &str, h24: bool) -> String {
     let now = now_s();
-    let cur = &d.prefs.currency;
     let mut entries: Vec<&model::Entry> =
         d.live_entries().filter(|e| e.kind == Kind::Work && e.end_or(now) > a && e.start < b).collect();
     entries.sort_by_key(|e| e.start);
@@ -36,7 +35,10 @@ pub fn html(d: &Data, a: i64, b: i64, title: &str, h24: bool) -> String {
             esc(&p.map(|p| p.name.clone()).unwrap_or_default()),
             esc(&e.note),
             timefmt::hm(secs),
-            if amt > 0.0 { timefmt::money(amt, cur) } else { String::new() }
+            match p {
+                Some(p) if amt > 0.0 => timefmt::money(amt, d.currency_of(p)),
+                _ => String::new(),
+            }
         );
     }
 
@@ -52,10 +54,20 @@ pub fn html(d: &Data, a: i64, b: i64, title: &str, h24: bool) -> String {
             esc(&p.map(|p| p.name.clone()).unwrap_or_else(|| "No project".into())),
             esc(&p.map(|p| p.client.clone()).unwrap_or_default()),
             timefmt::hm(*secs),
-            if amt > 0.0 { timefmt::money(amt, cur) } else { String::new() }
+            match p {
+                Some(p) if amt > 0.0 => timefmt::money(amt, d.currency_of(p)),
+                _ => String::new(),
+            }
         );
     }
-    let total_amt = st.open + st.paid;
+    // One figure per currency; amounts in different currencies never add up.
+    let total_txt = st
+        .money
+        .iter()
+        .filter(|(_, m)| m.open + m.paid > 0.0)
+        .map(|(c, m)| timefmt::money(m.open + m.paid, c))
+        .collect::<Vec<_>>()
+        .join(" + ");
 
     format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><title>Timesheet {title}</title>
@@ -77,7 +89,7 @@ table{{width:100%;border-collapse:collapse}}td{{padding:7px 8px;border-bottom:1p
 </body></html>"#,
         title = esc(title),
         worked = timefmt::hm(st.work),
-        amount = if total_amt > 0.0 { format!("<div><span>Amount</span><b>{}</b></div>", timefmt::money(total_amt, cur)) } else { String::new() },
-        total = if total_amt > 0.0 { timefmt::money(total_amt, cur) } else { String::new() },
+        amount = if total_txt.is_empty() { String::new() } else { format!("<div><span>Amount</span><b>{}</b></div>", esc(&total_txt)) },
+        total = esc(&total_txt),
     )
 }

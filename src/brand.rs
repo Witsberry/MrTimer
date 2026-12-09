@@ -193,20 +193,32 @@ pub fn tiles(ui: &mut Ui, p: &Pal, items: &[Tile]) {
             painter.rect_filled(chip.expand(3.0), CornerRadius::same(4), t.accent.gamma_multiply(0.22));
             painter.rect_filled(chip, CornerRadius::same(2), t.accent);
             painter.text(pos2(chip.right() + 10.0, chip.center().y), Align2::LEFT_CENTER, t.caption, theme::fm(12.0), p.muted);
-            // Shrink long values (money) to fit narrow tiles.
+            // One line per currency; shrink long values to fit narrow tiles.
+            let lines: Vec<&str> = t.value.split(" + ").collect();
             let room = w - 28.0;
-            let mut size = 24.0;
-            let probe = painter.layout_no_wrap(t.value.clone(), theme::mono(size), p.text).size().x;
-            if probe > room {
-                size = (size * room / probe).max(13.0);
+            let mut size: f32 = match lines.len() {
+                1 => 24.0,
+                2 => 17.0,
+                _ => 14.0,
+            };
+            let widest = lines
+                .iter()
+                .map(|l| painter.layout_no_wrap((*l).to_owned(), theme::mono(size), p.text).size().x)
+                .fold(0.0, f32::max);
+            if widest > room {
+                size = (size * room / widest).max(11.0);
             }
-            painter.text(
-                pos2(r.left() + 14.0, r.top() + 50.0),
-                Align2::LEFT_CENTER,
-                &t.value,
-                theme::mono(size),
-                t.value_color.unwrap_or(p.text),
-            );
+            let lh = size * 1.15;
+            let top = r.top() + 50.0 - lh * (lines.len() as f32 - 1.0) / 2.0 + if lines.len() > 1 { 4.0 } else { 0.0 };
+            for (i, l) in lines.iter().enumerate() {
+                painter.text(
+                    pos2(r.left() + 14.0, top + lh * i as f32),
+                    Align2::LEFT_CENTER,
+                    *l,
+                    theme::mono(size),
+                    t.value_color.unwrap_or(p.text),
+                );
+            }
             if let Some(sub) = &t.sub {
                 painter.text(pos2(r.left() + 14.0, r.bottom() - 16.0), Align2::LEFT_CENTER, sub, theme::f(11.5), p.faint);
             }

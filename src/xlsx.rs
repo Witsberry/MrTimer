@@ -58,7 +58,7 @@ fn sheet(rows: &[Vec<Cell>], widths: &[f32]) -> String {
 
 pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize, String> {
     let now = now_s();
-    let head = ["Date", "Start", "End", "Hours", "Project", "Client", "Type", "Note", "Rate", "Amount", "Paid"];
+    let head = ["Date", "Start", "End", "Hours", "Project", "Client", "Type", "Note", "Rate", "Currency", "Amount", "Paid"];
     let mut rows: Vec<Vec<Cell>> = vec![head.iter().map(|h| Cell::S((*h).into())).collect()];
     let mut summary: HashMap<Option<String>, (f64, f64)> = HashMap::new();
     for e in d.live_entries() {
@@ -87,17 +87,20 @@ pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize,
             Cell::S(if e.kind == Kind::Work { "Work" } else { "Break" }.into()),
             Cell::S(e.note.clone()),
             Cell::N(rate),
+            Cell::S(p.map(|p| d.currency_of(p).to_owned()).unwrap_or_default()),
             Cell::N(amount),
             Cell::S(if e.paid { "Yes" } else { "No" }.into()),
         ]);
     }
     let n = rows.len() - 1;
-    let mut sum_rows: Vec<Vec<Cell>> = vec![vec![Cell::S("Project".into()), Cell::S("Hours".into()), Cell::S("Amount".into())]];
+    let mut sum_rows: Vec<Vec<Cell>> = vec![vec![Cell::S("Project".into()), Cell::S("Hours".into()), Cell::S("Amount".into()), Cell::S("Currency".into())]];
     let mut list: Vec<_> = summary.into_iter().collect();
     list.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
     for (id, (h, amt)) in list {
-        let name = d.project(&id).map(|p| p.name.clone()).unwrap_or_else(|| "No project".into());
-        sum_rows.push(vec![Cell::S(name), Cell::N((h * 100.0).round() / 100.0), Cell::N((amt * 100.0).round() / 100.0)]);
+        let pr = d.project(&id);
+        let name = pr.map(|p| p.name.clone()).unwrap_or_else(|| "No project".into());
+        let cur = pr.filter(|p| p.rate > 0.0).map(|p| d.currency_of(p).to_owned()).unwrap_or_default();
+        sum_rows.push(vec![Cell::S(name), Cell::N((h * 100.0).round() / 100.0), Cell::N((amt * 100.0).round() / 100.0), Cell::S(cur)]);
     }
 
     let files: Vec<(&str, String)> = vec![
@@ -106,8 +109,8 @@ pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize,
         ("xl/workbook.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Entries" sheetId="1" r:id="rId1"/><sheet name="Summary" sheetId="2" r:id="rId2"/></sheets></workbook>"#.into()),
         ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/><Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.into()),
         ("xl/styles.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf fontId="0" xfId="0"/><xf fontId="1" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"#.into()),
-        ("xl/worksheets/sheet1.xml", sheet(&rows, &[12.0, 8.0, 8.0, 8.0, 24.0, 18.0, 8.0, 40.0, 8.0, 10.0, 6.0])),
-        ("xl/worksheets/sheet2.xml", sheet(&sum_rows, &[28.0, 10.0, 12.0])),
+        ("xl/worksheets/sheet1.xml", sheet(&rows, &[12.0, 8.0, 8.0, 8.0, 24.0, 18.0, 8.0, 40.0, 8.0, 9.0, 10.0, 6.0])),
+        ("xl/worksheets/sheet2.xml", sheet(&sum_rows, &[28.0, 10.0, 12.0, 9.0])),
     ];
     std::fs::write(path, zip_stored(&files)).map_err(|e| e.to_string())?;
     Ok(n)

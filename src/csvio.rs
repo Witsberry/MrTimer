@@ -5,8 +5,8 @@ use crate::model::{self, Data, Entry, Kind, local_ts, new_id, now_ms};
 use chrono::{Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use std::path::Path;
 
-const HEADER: [&str; 11] =
-    ["date", "start", "end", "hours", "project", "client", "type", "note", "rate", "amount", "paid"];
+const HEADER: [&str; 12] =
+    ["date", "start", "end", "hours", "project", "client", "type", "note", "rate", "currency", "amount", "paid"];
 
 pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize, String> {
     let mut w = csv::Writer::from_path(path).map_err(|e| e.to_string())?;
@@ -38,6 +38,7 @@ pub fn export(d: &Data, path: &Path, range: Option<(i64, i64)>) -> Result<usize,
             if e.kind == Kind::Work { "work" } else { "break" }.into(),
             e.note.clone(),
             format!("{rate:.2}"),
+            p.map(|p| d.currency_of(p).to_owned()).unwrap_or_default(),
             format!("{amount:.2}"),
             if e.paid { "yes" } else { "no" }.into(),
         ])
@@ -104,6 +105,7 @@ pub fn import(d: &mut Data, path: &Path) -> Result<ImportReport, String> {
     let c_kind = col(&h, &["type", "kind"]);
     let c_note = col(&h, &["note", "notes", "description", "task"]);
     let c_rate = col(&h, &["rate", "hourly rate", "billable rate"]);
+    let c_cur = col(&h, &["currency"]);
     let c_paid = col(&h, &["paid", "invoiced", "billed"]);
     if c_start.is_none() && c_dur.is_none() {
         return Err("CSV needs at least a start or duration column".into());
@@ -149,9 +151,14 @@ pub fn import(d: &mut Data, path: &Path) -> Result<ImportReport, String> {
             let id = d.add_project(&pname);
             let client = get(&rec, c_client);
             let rate = get(&rec, c_rate).parse::<f64>().unwrap_or(0.0);
+            let cur = get(&rec, c_cur);
+            let default = d.prefs.currency.clone();
             if let Some(p) = d.project_mut(&id) {
                 p.client = client;
                 p.rate = rate;
+                if cur != default {
+                    p.currency = cur;
+                }
             }
             rep.new_projects += 1;
             Some(id)

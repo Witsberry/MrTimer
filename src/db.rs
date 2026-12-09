@@ -18,7 +18,7 @@ use std::path::Path;
 
 /// "MRTM": marks a SQLite file as a Mr.Timer database or backup.
 pub const APP_ID: i32 = 0x4D52_544D;
-pub const SCHEMA: i32 = 1;
+pub const SCHEMA: i32 = 2;
 pub const EXT: &str = "mrtimer";
 
 const DDL: &str = "
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS projects (
     client   TEXT NOT NULL DEFAULT '',
     color    TEXT NOT NULL,
     rate     REAL NOT NULL DEFAULT 0,
+    currency TEXT NOT NULL DEFAULT '',
     archived INTEGER NOT NULL DEFAULT 0,
     updated  INTEGER NOT NULL,
     deleted  INTEGER NOT NULL DEFAULT 0
@@ -77,6 +78,10 @@ fn init(c: &Connection) -> Result<(), String> {
         return Err("Not a Mr.Timer database".into());
     }
     c.execute_batch(DDL).map_err(e)?;
+    // Schema 2: per-project currency.
+    if !has_column(c, "projects", "currency")? {
+        c.execute_batch("ALTER TABLE projects ADD COLUMN currency TEXT NOT NULL DEFAULT ''").map_err(e)?;
+    }
     c.execute_batch(&format!("PRAGMA application_id = {APP_ID}; PRAGMA user_version = {SCHEMA};")).map_err(e)?;
     Ok(())
 }
@@ -95,6 +100,12 @@ pub fn open(path: &Path) -> Result<Connection, String> {
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
     }
     Ok(c)
+}
+
+fn has_column(c: &Connection, table: &str, col: &str) -> Result<bool, String> {
+    let mut q = c.prepare(&format!("PRAGMA table_info({table})")).map_err(e)?;
+    let names = q.query_map([], |r| r.get::<_, String>(1)).map_err(e)?;
+    Ok(names.flatten().any(|n| n == col))
 }
 
 fn kind_str(k: Kind) -> &'static str {
@@ -137,8 +148,10 @@ fn color_from(s: &str) -> [u8; 3] {
 /// Reads every record, tombstones included.
 pub fn read(c: &Connection) -> Result<Data, String> {
     let mut d = Data::default();
+    // Backups from schema 1 have no currency column.
+    let cur = if has_column(c, "projects", "currency")? { "currency" } else { "''" };
     let mut q = c
-        .prepare("SELECT id, name, client, color, rate, archived, updated, deleted FROM projects")
+        .prepare(&format!("SELECT id, name, client, color, rate, archived, updated, deleted, {cur} FROM projects"))
         .map_err(e)?;
     d.projects = q
         .query_map([], |r| {
@@ -148,6 +161,7 @@ pub fn read(c: &Connection) -> Result<Data, String> {
                 client: r.get(2)?,
                 color: color_from(&r.get::<_, String>(3)?),
                 rate: r.get(4)?,
+                currency: r.get(8)?,
                 archived: r.get(5)?,
                 updated: r.get(6)?,
                 deleted: r.get(7)?,
@@ -212,15 +226,15 @@ pub fn write(c: &mut Connection, d: &Data) -> Result<(), String> {
     {
         let mut q = tx
             .prepare_cached(
-                "INSERT INTO projects (id, name, client, color, rate, archived, updated, deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO projects (id, name, client, color, rate, archived, updated, deleted, currency)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(id) DO UPDATE SET name = excluded.name, client = excluded.client, color = excluded.color,
-                   rate = excluded.rate, archived = excluded.archived, updated = excluded.updated, deleted = excluded.deleted
+                   rate = excluded.rate, currency = excluded.currency, archived = excluded.archived, updated = excluded.updated, deleted = excluded.deleted
                  WHERE excluded.updated >= projects.updated",
             )
             .map_err(e)?;
         for p in &d.projects {
-            q.execute(params![p.id, p.name, p.client, color_str(p.color), p.rate, p.archived, p.updated, p.deleted]).map_err(e)?;
+            q.execute(params![p.id, p.name, p.client, color_str(p.color), p.rate, p.archived, p.updated, p.deleted, p.currency]).map_err(e)?;
         }
         let mut q = tx
             .prepare_cached(

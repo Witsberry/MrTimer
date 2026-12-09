@@ -34,6 +34,10 @@ pub struct Project {
     /// Hourly rate. 0 = not billable.
     #[serde(default)]
     pub rate: f64,
+    /// Currency symbol or code for this project's rate ("€", "LKR").
+    /// Empty: the default currency from preferences.
+    #[serde(default)]
+    pub currency: String,
     #[serde(default)]
     pub archived: bool,
     pub updated: i64,
@@ -245,6 +249,11 @@ impl Data {
         self.live_projects().find(|p| p.name.to_lowercase() == n)
     }
 
+    /// The currency a project bills in.
+    pub fn currency_of<'a>(&'a self, p: &'a Project) -> &'a str {
+        if p.currency.trim().is_empty() { &self.prefs.currency } else { p.currency.trim() }
+    }
+
     pub fn add_project(&mut self, name: &str) -> Id {
         let used = self.live_projects().count();
         let p = Project {
@@ -253,6 +262,7 @@ impl Data {
             client: String::new(),
             color: PALETTE[used % PALETTE.len()],
             rate: 0.0,
+            currency: String::new(),
             archived: false,
             updated: now_ms(),
             deleted: false,
@@ -353,12 +363,15 @@ impl Data {
                 Kind::Work => {
                     s.work += secs;
                     *s.by_project.entry(e.project.clone()).or_default() += secs;
-                    if let Some(p) = self.project(&e.project) {
+                    if let Some(p) = self.project(&e.project)
+                        && p.rate > 0.0
+                    {
                         let amt = secs as f64 / 3600.0 * p.rate;
+                        let m = s.money.entry(self.currency_of(p).to_owned()).or_default();
                         if e.paid {
-                            s.paid += amt
+                            m.paid += amt
                         } else {
-                            s.open += amt
+                            m.open += amt
                         }
                     }
                 }
@@ -368,13 +381,25 @@ impl Data {
     }
 }
 
+#[derive(Default, Debug, Clone, Copy)]
+pub struct Amount {
+    pub open: f64,
+    pub paid: f64,
+}
+
 #[derive(Default, Debug)]
 pub struct Stats {
     pub work: i64,
     pub brk: i64,
-    pub open: f64,
-    pub paid: f64,
+    /// Billable amounts per currency: never added across currencies.
+    pub money: std::collections::BTreeMap<String, Amount>,
     pub by_project: HashMap<Option<Id>, i64>,
+}
+
+impl Stats {
+    pub fn has_money(&self) -> bool {
+        self.money.values().any(|m| m.open + m.paid > 0.0)
+    }
 }
 
 // ---------- local-time helpers ----------
