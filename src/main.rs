@@ -6,6 +6,7 @@ mod app;
 mod brand;
 mod cli;
 mod csvio;
+mod db;
 mod model;
 mod platform;
 mod report;

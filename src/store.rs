@@ -32,8 +32,18 @@ pub struct DriveAuth {
     /// Short-lived (1 h); cached so a quick relaunch needs no token round-trip.
     pub access_token: String,
     pub expires_at: i64,
+    /// Legacy JSON sync file in the hidden app data folder (before 0.2).
     pub file_id: String,
     pub account: String,
+    /// "Mr.Timer" folder in the user's Drive, its "Backups" subfolder, and
+    /// the synced `Mr.Timer.mrtimer` file inside it.
+    pub folder_id: String,
+    pub backups_id: String,
+    pub sync_id: String,
+    /// Day (YYYY-MM-DD) of the last backup copied to Drive.
+    pub backup_day: String,
+    /// Scopes granted at sign-in; lets us notice when a reconnect is needed.
+    pub scope: String,
 }
 
 /// Per-device settings. Not synced.
@@ -109,8 +119,19 @@ pub fn dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| PathBuf::from(".")).join("mrtimer")
 }
 
+/// The live SQLite database.
 pub fn data_path() -> PathBuf {
+    dir().join("mrtimer.db")
+}
+
+/// Pre-SQLite data file; imported once, then renamed.
+fn legacy_json_path() -> PathBuf {
     dir().join("data.json")
+}
+
+/// Local automatic backups (`.mrtimer`, one per day).
+pub fn backup_dir() -> PathBuf {
+    dir().join("backups")
 }
 
 fn settings_path() -> PathBuf {
@@ -144,20 +165,73 @@ fn save<T: Serialize>(p: &Path, v: &T, pretty: bool) -> std::io::Result<()> {
     std::fs::rename(tmp, p)
 }
 
-/// Modification time of the data file, to notice edits made by the CLI or
-/// another process.
+/// Changes whenever the database is written by anyone (this app, the CLI,
+/// another process), so external edits can be picked up.
 pub fn data_mtime() -> Option<std::time::SystemTime> {
-    std::fs::metadata(data_path()).and_then(|m| m.modified()).ok()
+    let p = data_path();
+    let wal = p.with_extension("db-wal");
+    let m = |x: &Path| std::fs::metadata(x).and_then(|m| m.modified()).ok();
+    m(&p).max(m(&wal))
 }
 
 pub fn load_data() -> Data {
-    let mut d: Data = load(&data_path());
+    let mut d = match crate::db::open(&data_path()).and_then(|c| crate::db::read(&c)) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("mrtimer: could not read {}: {e}", data_path().display());
+            Data::default()
+        }
+    };
+    // First run after the move to SQLite: bring data.json in.
+    let legacy = legacy_json_path();
+    if legacy.exists() {
+        let old: Data = load(&legacy);
+        d.merge(&old);
+        if save_data(&d).is_ok() {
+            let _ = std::fs::rename(&legacy, legacy.with_extension("json.imported"));
+        }
+    }
     d.normalize();
     d
 }
 
-pub fn save_data(d: &Data) -> std::io::Result<()> {
-    save(&data_path(), d, false)
+pub fn save_data(d: &Data) -> Result<(), String> {
+    let mut c = crate::db::open(&data_path())?;
+    crate::db::write(&mut c, d)
+}
+
+/// Writes today's local backup if there isn't one yet, keeping the newest
+/// `keep`. Returns the file written, if any.
+pub fn auto_backup(d: &Data, keep: usize) -> Option<PathBuf> {
+    if d.entries.is_empty() && d.projects.is_empty() {
+        return None;
+    }
+    let dir = backup_dir();
+    let path = dir.join(backup_name(crate::model::today()));
+    let wrote = if path.exists() {
+        None
+    } else {
+        match crate::db::write_backup(d, &path) {
+            Ok(()) => Some(path),
+            Err(e) => {
+                eprintln!("mrtimer: backup failed: {e}");
+                None
+            }
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == crate::db::EXT)).collect();
+        files.sort();
+        while files.len() > keep {
+            let _ = std::fs::remove_file(files.remove(0));
+        }
+    }
+    wrote
+}
+
+/// "Mr.Timer 2026-12-09.mrtimer": sorts by date.
+pub fn backup_name(day: chrono::NaiveDate) -> String {
+    format!("Mr.Timer {}.{}", day.format("%Y-%m-%d"), crate::db::EXT)
 }
 
 pub fn load_settings() -> Settings {

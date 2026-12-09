@@ -1,7 +1,7 @@
 //! App usage tracking and screen-lock watching.
 //!
 //! A background thread samples every few seconds. App usage stays on this
-//! device (`usage.json`), never synced: it's private by design.
+//! device (the local database), never synced or backed up: it's private by design.
 
 use crate::model::now_s;
 use crate::platform;
@@ -21,25 +21,33 @@ pub struct Usage {
     pub days: BTreeMap<NaiveDate, BTreeMap<String, u32>>,
 }
 
-fn path() -> std::path::PathBuf {
-    crate::store::dir().join("usage.json")
-}
-
 impl Usage {
     pub fn load() -> Self {
-        std::fs::read(path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let mut days = crate::db::open(&crate::store::data_path()).and_then(|c| crate::db::read_usage(&c)).unwrap_or_default();
+        // One-time move from the old usage.json.
+        let legacy = crate::store::dir().join("usage.json");
+        if let Some(old) = std::fs::read(&legacy).ok().and_then(|b| serde_json::from_slice::<Usage>(&b).ok()) {
+            for (d, apps) in old.days {
+                for (a, s) in apps {
+                    *days.entry(d).or_default().entry(a).or_default() += s;
+                }
+            }
+            let mut u = Usage { days };
+            u.save();
+            let _ = std::fs::rename(&legacy, legacy.with_extension("json.imported"));
+            return u;
+        }
+        Usage { days }
     }
 
     pub fn save(&mut self) {
         // Keep roughly 13 months.
         let cutoff = crate::model::today() - chrono::Duration::days(400);
         self.days.retain(|d, _| *d >= cutoff);
-        let p = path();
-        let tmp = p.with_extension("tmp");
-        if let Ok(b) = serde_json::to_vec(self)
-            && std::fs::write(&tmp, b).is_ok() {
-                let _ = std::fs::rename(tmp, p);
-            }
+        let r = crate::db::open(&crate::store::data_path()).and_then(|mut c| crate::db::write_usage(&mut c, &self.days, cutoff));
+        if let Err(e) = r {
+            eprintln!("mrtimer: could not save app usage: {e}");
+        }
     }
 
     pub fn add(&mut self, d: NaiveDate, app: &str, secs: u32) {
