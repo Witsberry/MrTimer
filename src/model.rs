@@ -146,6 +146,12 @@ pub struct Prefs {
     pub updated: i64,
 }
 
+pub const MAX_TERMS_DAYS: u32 = 3650;
+pub const MAX_INVOICE_NUMBER: u32 = 99_999_999;
+/// A 1 MB image as base64.
+pub const MAX_LOGO_BYTES: usize = 1 << 20;
+const MAX_LOGO_B64: usize = MAX_LOGO_BYTES / 3 * 4 + 8;
+
 /// The sender side of an invoice. Synced with the other preferences, so
 /// every device numbers invoices from the same sequence.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -330,6 +336,20 @@ impl Data {
             let c = clean_currency(&self.prefs.currency);
             if c != self.prefs.currency {
                 self.prefs.currency = c;
+            }
+        }
+        // Invoice settings arrive through sync too: keep them in range so
+        // date arithmetic and numbering never overflow.
+        {
+            let inv = &mut self.prefs.invoice;
+            if !inv.tax_rate.is_finite() || inv.tax_rate < 0.0 {
+                inv.tax_rate = 0.0;
+            }
+            inv.tax_rate = inv.tax_rate.min(100.0);
+            inv.terms_days = inv.terms_days.min(MAX_TERMS_DAYS);
+            inv.next_number = inv.next_number.clamp(1, MAX_INVOICE_NUMBER);
+            if inv.logo.len() > MAX_LOGO_B64 {
+                inv.logo.clear();
             }
         }
         // One absence per day: two devices may each have set one. Keep the

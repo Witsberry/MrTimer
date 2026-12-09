@@ -1402,21 +1402,22 @@ impl App {
                         if w::button(ui, w::Kind::Subtle, None, if inv.logo.is_empty() { "Choose logo…" } else { "Change logo…" }).clicked()
                             && let Some(path) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]).pick_file()
                         {
-                            match std::fs::read(&path) {
-                                Ok(b) if b.len() > 1 << 20 => logo_err = Some("That image is over 1 MB. Use a smaller PNG or JPEG.".into()),
+                            // Check the size before reading: the picker accepts any file.
+                            let too_big = std::fs::metadata(&path).map(|m| m.len() > model::MAX_LOGO_BYTES as u64).unwrap_or(false);
+                            match if too_big { Ok(Vec::new()) } else { std::fs::read(&path) } {
+                                _ if too_big => logo_err = Some("That image is over 1 MB. Use a smaller PNG or JPEG.".into()),
+                                Ok(b) if b.len() > model::MAX_LOGO_BYTES => logo_err = Some("That image is over 1 MB. Use a smaller PNG or JPEG.".into()),
                                 Ok(b) if crate::pdf::Image::from_bytes(&b).is_some() => {
                                     use base64::Engine;
                                     inv.logo = base64::engine::general_purpose::STANDARD.encode(&b);
                                     changed = true;
                                 }
-                                Ok(_) => logo_err = Some("Use a PNG or an RGB/grayscale JPEG.".into()),
+                                Ok(_) => logo_err = Some("Use a PNG or an RGB/grayscale JPEG, at most 4096 px on each side.".into()),
                                 Err(e) => logo_err = Some(e.to_string()),
                             }
                         }
                         if !inv.logo.is_empty() {
-                            if let Some(img) = crate::invoice::logo_bytes(inv).and_then(|b| crate::pdf::Image::from_bytes(&b)) {
-                                w::muted(ui, format!("{} × {} px", img.w, img.h));
-                            }
+                            w::muted(ui, format!("Logo set ({} KB)", inv.logo.len() * 3 / 4 / 1024));
                             if w::button(ui, w::Kind::Ghost, None, "Remove").clicked() {
                                 inv.logo.clear();
                                 changed = true;

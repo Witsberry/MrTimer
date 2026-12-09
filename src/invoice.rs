@@ -157,10 +157,12 @@ pub fn render(d: &Data, o: &Options) -> Result<Vec<u8>, String> {
     let mut y = M;
     let (_, lh) = doc.image(pg, M, y, 170.0, 60.0);
     if lh == 0.0 && !prof.business.is_empty() {
-        doc.text(pg, M, y + 22.0, &prof.business, Face::Bold, 20.0, INK);
+        let name = fit(&doc, prof.business.trim(), Face::Bold, 20.0, 260.0);
+        doc.text(pg, M, y + 22.0, &name, Face::Bold, 20.0, INK);
     }
     doc.text_right(pg, right, y + 24.0, "INVOICE", Face::Bold, 26.0, INK);
-    doc.text_right(pg, right, y + 44.0, &o.number, Face::Regular, 11.0, MUTED);
+    let number = fit(&doc, o.number.trim(), Face::Regular, 11.0, 220.0);
+    doc.text_right(pg, right, y + 44.0, &number, Face::Regular, 11.0, MUTED);
     y += 64.0f32.max(lh) + 26.0;
 
     // From / Bill to.
@@ -170,16 +172,17 @@ pub fn render(d: &Data, o: &Options) -> Result<Vec<u8>, String> {
         doc.text(pg, x, y, label, Face::Bold, 8.5, MUTED);
         y += 16.0;
         if !name.is_empty() {
-            for l in doc.wrap(name, Face::Bold, 11.5, 230.0) {
+            for l in doc.wrap(name, Face::Bold, 11.5, 230.0).into_iter().take(2) {
                 doc.text(pg, x, y, &l, Face::Bold, 11.5, INK);
                 y += 15.0;
             }
         }
-        for item in rest.iter().filter(|s| !s.trim().is_empty()) {
-            for l in doc.wrap(item.trim(), Face::Regular, 9.5, 230.0) {
-                doc.text(pg, x, y, &l, Face::Regular, 9.5, MUTED);
-                y += 13.0;
-            }
+        // The address blocks share the first page with the table: cap them.
+        let lines: Vec<String> =
+            rest.iter().filter(|s| !s.trim().is_empty()).flat_map(|s| doc.wrap(s.trim(), Face::Regular, 9.5, 230.0)).take(MAX_BLOCK_LINES).collect();
+        for l in lines {
+            doc.text(pg, x, y, &l, Face::Regular, 9.5, MUTED);
+            y += 13.0;
         }
         y
     };
@@ -231,10 +234,23 @@ pub fn render(d: &Data, o: &Options) -> Result<Vec<u8>, String> {
         doc.hline(pg, M, right, y + 8.0, 0.8, INK);
         y + 24.0
     };
+    // Don't leave the header alone at the bottom of the page.
+    let first_need = lines.first().map(|l| 13.0 * doc.wrap(&l.desc, Face::Regular, 9.5, desc_w).len().min(MAX_ROW_LINES) as f32 + 10.0).unwrap_or(0.0);
+    if y + 24.0 + first_need > BOTTOM {
+        pg = doc.add_page();
+        y = M + 10.0;
+    }
     y = header(&mut doc, pg, y);
     let rate_txt = format!("{}/h", money(p.rate));
     for l in &lines {
-        let desc = doc.wrap(&l.desc, Face::Regular, 9.5, desc_w);
+        let mut desc = doc.wrap(&l.desc, Face::Regular, 9.5, desc_w);
+        // One row must fit on a page.
+        if desc.len() > MAX_ROW_LINES {
+            desc.truncate(MAX_ROW_LINES);
+            if let Some(last) = desc.last_mut() {
+                last.push('…');
+            }
+        }
         let need = 13.0 * desc.len() as f32 + 10.0;
         if y + need > BOTTOM {
             pg = doc.add_page();
@@ -288,13 +304,18 @@ pub fn render(d: &Data, o: &Options) -> Result<Vec<u8>, String> {
             continue;
         }
         let ls = doc.wrap(body.trim(), Face::Regular, 9.5, right - M);
-        if y + 18.0 + 13.0 * ls.len() as f32 > BOTTOM {
+        // Keep the label with at least a few lines; long text flows on.
+        if y + 18.0 + 13.0 * ls.len().min(4) as f32 > BOTTOM {
             pg = doc.add_page();
             y = M + 10.0;
         }
         doc.text(pg, M, y, label, Face::Bold, 8.0, MUTED);
         y += 15.0;
         for l in ls {
+            if y > BOTTOM {
+                pg = doc.add_page();
+                y = M + 10.0;
+            }
             doc.text(pg, M, y, &l, Face::Regular, 9.5, INK);
             y += 13.0;
         }
@@ -309,10 +330,30 @@ pub fn render(d: &Data, o: &Options) -> Result<Vec<u8>, String> {
             let f = doc.wrap(prof.footer.trim(), Face::Regular, 8.5, right - M - 80.0).into_iter().next().unwrap_or_default();
             doc.text(i, M, H - 34.0, &f, Face::Regular, 8.5, MUTED);
         }
-        let pn = if n > 1 { format!("{} · {}/{}", o.number, i + 1, n) } else { o.number.clone() };
+        let pn = if n > 1 { format!("{number} · {}/{}", i + 1, n) } else { number.clone() };
         doc.text_right(i, right, H - 34.0, &pn, Face::Regular, 8.5, MUTED);
     }
     Ok(doc.finish(&format!("Invoice {}", o.number)))
+}
+
+const MAX_BLOCK_LINES: usize = 12;
+const MAX_ROW_LINES: usize = 30;
+
+/// The text cut to one line of at most `max` points, with an ellipsis.
+fn fit(doc: &Doc, text: &str, f: Face, size: f32, max: f32) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if doc.width(&flat, f, size) <= max {
+        return flat;
+    }
+    let mut out = String::new();
+    for c in flat.chars() {
+        if doc.width(&format!("{out}{c}…"), f, size) > max {
+            break;
+        }
+        out.push(c);
+    }
+    out.push('…');
+    out
 }
 
 fn trim_num(v: f64) -> String {
@@ -375,5 +416,52 @@ mod tests {
         }
         o.grouping = Grouping::Entry;
         assert!(render(&d, &o).unwrap().len() > pdf.len());
+    }
+
+    #[test]
+    fn hostile_and_extreme_input() {
+        let mut d = Data::default();
+        let pid = d.add_project("P");
+        d.project_mut(&pid).unwrap().rate = 50.0;
+        // Values that might arrive through sync from a broken client.
+        d.prefs.invoice.tax_rate = f64::NAN;
+        d.prefs.invoice.terms_days = u32::MAX;
+        d.prefs.invoice.next_number = u32::MAX;
+        d.prefs.invoice.logo = "not base64 !!!".into();
+        d.normalize();
+        assert_eq!(d.prefs.invoice.tax_rate, 0.0);
+        assert_eq!(d.prefs.invoice.terms_days, model::MAX_TERMS_DAYS);
+        assert_eq!(d.prefs.invoice.next_number, model::MAX_INVOICE_NUMBER);
+
+        let day = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
+        let t0 = model::local_ts(day, 9, 0);
+        let huge = "word ".repeat(5000) + &"x".repeat(3000);
+        d.start(Kind::Work, Some(pid.clone()), format!("ක ශ 你好 🙂 \t\u{0}{huge}"), t0);
+        d.stop(t0 + 3600);
+        d.prefs.invoice.business = "B".repeat(500);
+        d.prefs.invoice.address = "line\n".repeat(200);
+        d.prefs.invoice.payment = "pay ".repeat(20_000);
+        let o = Options {
+            project: pid.clone(),
+            from: day,
+            to: day,
+            unpaid_only: false,
+            grouping: Grouping::Entry,
+            number: "N".repeat(400),
+            issue: day,
+            due: day,
+            notes: "n\n".repeat(500),
+        };
+        let pdf = render(&d, &o).unwrap();
+        assert!(pdf.starts_with(b"%PDF") && pdf.ends_with(b"%%EOF\n"));
+
+        // Nothing billable: a clear error, not an empty invoice.
+        let mut empty = o.clone();
+        empty.from = day + chrono::Duration::days(10);
+        empty.to = empty.from;
+        assert!(render(&d, &empty).is_err());
+        // Unknown project.
+        empty.project = "missing".into();
+        assert!(render(&d, &empty).is_err());
     }
 }

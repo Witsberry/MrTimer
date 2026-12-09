@@ -34,13 +34,23 @@ impl FontState {
         Self { data, upem, used: BTreeMap::new() }
     }
 
-    fn glyph(&self, c: char) -> (u16, f32) {
-        let Ok(f) = FontRef::new(self.data) else { return (0, 500.0) };
-        let gid = f.charmap().map(c).or_else(|| f.charmap().map('?')).unwrap_or(GlyphId::NOTDEF);
+    /// Glyph id, advance, and the character the glyph really shows:
+    /// characters the font lacks print (and copy) as '?'.
+    fn glyph(&self, c: char) -> (u16, f32, char) {
+        let Ok(f) = FontRef::new(self.data) else { return (0, 500.0, '?') };
+        let cm = f.charmap();
+        let (gid, shown) = match cm.map(c) {
+            Some(g) => (g, c),
+            None => (cm.map('?').unwrap_or(GlyphId::NOTDEF), '?'),
+        };
         let adv = f.glyph_metrics(Size::unscaled(), LocationRef::default()).advance_width(gid).unwrap_or(self.upem / 2.0);
-        (gid.to_u32() as u16, adv * 1000.0 / self.upem)
+        (u16::try_from(gid.to_u32()).unwrap_or(0), adv * 1000.0 / self.upem, shown)
     }
 }
+
+/// Larger logos are refused: they would bloat every invoice and cost a lot
+/// of memory to decode.
+pub const MAX_IMAGE_SIDE: u32 = 4096;
 
 /// An image ready for embedding.
 pub struct Image {
@@ -63,11 +73,18 @@ impl Image {
             if comps != 1 && comps != 3 {
                 return None; // CMYK JPEGs print with inverted colours; refuse.
             }
+            if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE {
+                return None;
+            }
             return Some(Image { w, h, kind: ImageData::Jpeg { data: b.to_vec(), gray: comps == 1 } });
         }
         let mut dec = png::Decoder::new(std::io::Cursor::new(b));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let mut r = dec.read_info().ok()?;
+        let (w, h) = (r.info().width, r.info().height);
+        if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE {
+            return None;
+        }
         let mut buf = vec![0; r.output_buffer_size()?];
         let info = r.next_frame(&mut buf).ok()?;
         let px = &buf[..info.buffer_size()];
@@ -84,6 +101,9 @@ impl Image {
                 alpha.push(p[1]);
             }),
             png::ColorType::Indexed => return None, // EXPAND turns these into RGB(A)
+        }
+        if rgb.len() != w as usize * h as usize * 3 {
+            return None;
         }
         let alpha = (!alpha.is_empty() && alpha.iter().any(|a| *a < 255)).then_some(alpha);
         Some(Image { w: info.width, h: info.height, kind: ImageData::Raw { rgb, alpha } })
@@ -144,7 +164,7 @@ impl Doc {
     /// Text width in points.
     pub fn width(&self, text: &str, f: Face, size: f32) -> f32 {
         let fs = self.fs(f);
-        text.chars().map(|c| fs.glyph(c).1).sum::<f32>() * size / 1000.0
+        text.chars().filter(|c| !c.is_control()).map(|c| fs.glyph(c).1).sum::<f32>() * size / 1000.0
     }
 
     /// Draws text with its baseline at `y` (top-down coordinates).
@@ -156,8 +176,8 @@ impl Doc {
         let mut hex = String::new();
         let fs = &mut self.fonts[f as usize];
         for c in text.chars().filter(|c| !c.is_control()) {
-            let (gid, adv) = fs.glyph(c);
-            fs.used.entry(gid).or_insert((adv, c));
+            let (gid, adv, shown) = fs.glyph(c);
+            fs.used.entry(gid).or_insert((adv, shown));
             let _ = write!(hex, "{gid:04X}");
         }
         let name = if f == Face::Regular { "F1" } else { "F2" };
@@ -383,5 +403,27 @@ mod tests {
         // Minimal SOF0 header after SOI.
         let b = [0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 40, 0, 80, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
         assert_eq!(jpeg_info(&b), Some((80, 40, 3)));
+    }
+
+    #[test]
+    fn refuses_bad_images() {
+        // JPEG with zero size, CMYK, truncated data, garbage.
+        let zero = [0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(Image::from_bytes(&zero).is_none());
+        let cmyk = [0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8, 0, 40, 0, 80, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert!(Image::from_bytes(&cmyk).is_none());
+        assert!(Image::from_bytes(&[0xFF, 0xD8, 0xFF]).is_none());
+        assert!(Image::from_bytes(b"\x89PNG\r\n\x1a\nbroken").is_none());
+        assert!(Image::from_bytes(&[]).is_none());
+    }
+
+    #[test]
+    fn missing_glyphs_copy_as_question_marks() {
+        let mut d = Doc::new();
+        let p = d.add_page();
+        d.text(p, 10.0, 10.0, "ක?", Face::Regular, 10.0, [0.0; 3]);
+        // One glyph ('?') used for both, mapped back to '?'.
+        assert_eq!(d.fonts[0].used.len(), 1);
+        assert_eq!(d.fonts[0].used.values().next().unwrap().1, '?');
     }
 }

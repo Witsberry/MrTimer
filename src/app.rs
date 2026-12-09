@@ -2270,7 +2270,7 @@ impl App {
                 grouping: crate::invoice::Grouping::Day,
                 number: crate::invoice::next_number(prof),
                 issue: today,
-                due: today + Duration::days(prof.terms_days as i64),
+                due: today.checked_add_signed(Duration::days(prof.terms_days.min(model::MAX_TERMS_DAYS) as i64)).unwrap_or(today),
                 notes: String::new(),
             },
             mark_paid: false,
@@ -2395,14 +2395,22 @@ impl App {
             return;
         }
         if save {
-            let name = format!("{} {}.pdf", ed.opts.number.trim(), if pr.client.is_empty() { &pr.name } else { &pr.client });
-            let name: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+            let stem = format!("{} {}", ed.opts.number.trim(), if pr.client.is_empty() { &pr.name } else { &pr.client });
+            // A safe file name on every OS: no separators, reserved or control
+            // characters, no leading dots, not too long.
+            let stem: String = stem
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+                .take(100)
+                .collect();
+            let stem = stem.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
+            let name = format!("{}.pdf", if stem.is_empty() { "invoice" } else { stem });
             if let Some(path) = rfd::FileDialog::new().set_file_name(name).add_filter("PDF", &["pdf"]).save_file() {
                 match invoice::render(&self.data, &ed.opts).and_then(|pdf| std::fs::write(&path, pdf).map_err(|e| e.to_string())) {
                     Ok(()) => {
                         let prof = &mut self.data.prefs.invoice;
                         if ed.opts.number.trim() == invoice::next_number(prof) {
-                            prof.next_number = prof.next_number.max(1) + 1;
+                            prof.next_number = prof.next_number.max(1).saturating_add(1).min(model::MAX_INVOICE_NUMBER);
                             self.data.prefs.updated = model::now_ms();
                         }
                         if ed.mark_paid {
