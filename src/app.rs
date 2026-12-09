@@ -371,6 +371,11 @@ impl App {
     }
 
     pub fn start_sync(&mut self, ctx: &egui::Context) {
+        // Screenshot runs use copied or demo data: they must never reach the
+        // user's Drive, even with a signed-in settings file.
+        if self.shots.is_some() {
+            return;
+        }
         if self.sync_busy || !self.drive_connected() {
             return;
         }
@@ -2205,7 +2210,7 @@ impl Drop for App {
         self.persist(true);
         store::auto_backup(&self.data, 14);
         // Last push to Drive, bounded so quitting never hangs.
-        if self.drive_connected() && self.settings.auto_sync && self.settings.last_sync < now_s() - 5 {
+        if self.shots.is_none() && self.drive_connected() && self.settings.auto_sync && self.settings.last_sync < now_s() - 5 {
             let (tx, rx) = channel();
             let auth = self.settings.drive.clone();
             let data = self.data.clone();
