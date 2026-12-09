@@ -244,3 +244,101 @@ pub fn ease_back(t: f32) -> f32 {
 pub fn part(t: f32, from: f32, to: f32) -> f32 {
     ((t - from) / (to - from)).clamp(0.0, 1.0)
 }
+
+// ---------------------------------------------------------------- sibling products
+
+/// Outline of a rounded rectangle, clockwise from the top-left corner.
+fn rrect_points(r: Rect, radius: f32) -> Vec<Pos2> {
+    let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
+    let corners = [
+        (pos2(r.left() + rad, r.top() + rad), 180.0f32),
+        (pos2(r.right() - rad, r.top() + rad), 270.0),
+        (pos2(r.right() - rad, r.bottom() - rad), 0.0),
+        (pos2(r.left() + rad, r.bottom() - rad), 90.0),
+    ];
+    let mut pts = Vec::with_capacity(4 * 9);
+    for (c, a0) in corners {
+        for i in 0..=8 {
+            let a = (a0 + 90.0 * i as f32 / 8.0).to_radians();
+            pts.push(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()));
+        }
+    }
+    pts
+}
+
+/// Filled shape (convex outline) with a linear gradient from `from` (c0) to
+/// `to` (c1), as a triangle fan with per-vertex colours.
+fn gradient_fill(painter: &Painter, outline: &[Pos2], from: Pos2, to: Pos2, c0: Color32, c1: Color32) {
+    let d = to - from;
+    let len2 = d.length_sq().max(1e-3);
+    let col = |p: Pos2| lerp_c(c0, c1, ((p - from).dot(d) / len2).clamp(0.0, 1.0));
+    let center = outline.iter().fold(Pos2::ZERO, |a, p| a + p.to_vec2()) / outline.len() as f32;
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, col(center));
+    for p in outline {
+        mesh.colored_vertex(*p, col(*p));
+    }
+    let n = outline.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
+/// Centme's mark: a violet tile holding a "c" drawn as an open coin, with the
+/// cent dot in its mouth (assets/brand/centme-mark.svg of the Centme app).
+pub fn centme_mark(painter: &Painter, rect: Rect) {
+    let s = rect.width() / 100.0;
+    let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let tile = rrect_points(rect, 28.0 * s);
+    gradient_fill(painter, &tile, rect.left_top(), rect.right_bottom(), Color32::from_rgb(0x8B, 0x5C, 0xFF), Color32::from_rgb(0x4E, 0x22, 0xC9));
+    // Shine: white 22% at the top fading out by 55% height.
+    let shine: Vec<Pos2> = tile.iter().map(|q| pos2(q.x, q.y.min(rect.top() + rect.height() * 0.55))).collect();
+    gradient_fill(painter, &shine, rect.left_top(), pos2(rect.left(), rect.top() + rect.height() * 0.55), Color32::from_white_alpha(56), Color32::TRANSPARENT);
+    // The "c": 270 degrees of a circle, open to the right.
+    let w = 11.0 * s;
+    let steps = 40;
+    let pts: Vec<Pos2> = (0..=steps)
+        .map(|i| {
+            let a = (-45.0 - 270.0 * i as f32 / steps as f32).to_radians();
+            p(50.0 + 24.0 * a.cos(), 50.0 + 24.0 * a.sin())
+        })
+        .collect();
+    painter.add(Shape::line(pts.clone(), Stroke::new(w, Color32::WHITE)));
+    painter.circle_filled(pts[0], w / 2.0, Color32::WHITE);
+    painter.circle_filled(pts[steps], w / 2.0, Color32::WHITE);
+    painter.circle_filled(p(71.5, 50.0), 6.2 * s, Color32::WHITE);
+}
+
+/// RustPress's mark: an orange page with a folded corner and an "R".
+pub fn rustpress_mark(painter: &Painter, rect: Rect) {
+    let s = rect.width() / 64.0;
+    let p = |x: f32, y: f32| pos2(rect.min.x + x * s, rect.min.y + y * s);
+    let arc = |cx: f32, cy: f32, r: f32, a0: f32, a1: f32, out: &mut Vec<Pos2>| {
+        for i in 0..=10 {
+            let a = (a0 + (a1 - a0) * i as f32 / 10.0).to_radians();
+            out.push(p(cx + r * a.cos(), cy + r * a.sin()));
+        }
+    };
+    // Page: M15 0 H45 L64 19 V49 A15 15 0 0 1 49 64 H15 A15 15 0 0 1 0 49 V15 A15 15 0 0 1 15 0 Z
+    let mut page = vec![p(15.0, 0.0), p(45.0, 0.0), p(64.0, 19.0)];
+    arc(49.0, 49.0, 15.0, 0.0, 90.0, &mut page);
+    arc(15.0, 49.0, 15.0, 90.0, 180.0, &mut page);
+    arc(15.0, 15.0, 15.0, 180.0, 270.0, &mut page);
+    painter.add(Shape::convex_polygon(page, Color32::from_rgb(0xD4, 0x47, 0x0F), Stroke::NONE));
+    // Fold: M45 0 V12 A7 7 0 0 0 52 19 H64 Z
+    let mut fold = vec![p(45.0, 0.0)];
+    arc(52.0, 12.0, 7.0, 180.0, 90.0, &mut fold);
+    fold.push(p(64.0, 19.0));
+    painter.add(Shape::convex_polygon(fold, Color32::from_rgb(0x8F, 0x2E, 0x08), Stroke::NONE));
+    // "R": M22 49 V15 H33 A10 10 0 0 1 33 35 H22 M31 35 L43 49
+    let w = 7.0 * s;
+    let mut r = vec![p(22.0, 49.0), p(22.0, 15.0)];
+    arc(33.0, 25.0, 10.0, -90.0, 90.0, &mut r);
+    r.push(p(22.0, 35.0));
+    let ink = Color32::WHITE;
+    for pair in r.windows(2) {
+        round_line(painter, pair[0], pair[1], w, ink);
+    }
+    round_line(painter, p(31.0, 35.0), p(43.0, 49.0), w, ink);
+}

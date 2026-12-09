@@ -1686,8 +1686,16 @@ fn setting_row(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui)) 
 
 const WITSBERRY_URL: &str = "https://witsberry.com";
 
-/// A full-width clickable row: accent chip, title, subtitle, arrow.
-fn link_row(ui: &mut Ui, p: &Pal, accent: Color32, initial: &str, title: &str, sub: &str, url: &str) {
+/// Which logo a link row shows.
+#[derive(Clone, Copy)]
+enum Logo {
+    Witsberry,
+    Centme,
+    RustPress,
+}
+
+/// A full-width clickable row: product logo, title, subtitle, arrow.
+fn link_row(ui: &mut Ui, p: &Pal, logo: Logo, title: &str, sub: &str, url: &str) {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
     let hov = resp.hovered();
@@ -1695,8 +1703,11 @@ fn link_row(ui: &mut Ui, p: &Pal, accent: Color32, initial: &str, title: &str, s
         ui.painter().rect_filled(r, CornerRadius::same(10), p.hover.gamma_multiply(0.7));
     }
     let chip = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(36.0, 36.0));
-    ui.painter().rect_filled(chip, CornerRadius::same(10), theme::tint(accent, p.surface, 0.18));
-    ui.painter().text(chip.center(), Align2::CENTER_CENTER, initial, theme::fb(15.0), accent);
+    match logo {
+        Logo::Witsberry => crate::brand::witsberry_mark(ui.painter(), chip, p.text, if hov { theme::tint(p.hover, p.surface, 0.7) } else { p.surface }),
+        Logo::Centme => crate::brand::centme_mark(ui.painter(), chip),
+        Logo::RustPress => crate::brand::rustpress_mark(ui.painter(), chip),
+    }
     ui.painter().text(pos2(chip.right() + 14.0, r.center().y - 9.0), Align2::LEFT_CENTER, title, theme::fm(14.0), p.text);
     ui.painter().text(pos2(chip.right() + 14.0, r.center().y + 10.0), Align2::LEFT_CENTER, sub, theme::f(12.5), p.muted);
     let a = pos2(r.right() - 22.0, r.center().y);
@@ -1788,11 +1799,11 @@ impl App {
         w::card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
-            link_row(ui, p, crate::brand::BERRY, "W", "Software built for your business", "Designed, built and checked to WB-12, then run for you or handed over", WITSBERRY_URL);
+            link_row(ui, p, Logo::Witsberry, "Software built for your business", "Designed, built and checked to WB-12, then run for you or handed over", WITSBERRY_URL);
             w::hline(ui);
-            link_row(ui, p, p.violet, "c", "Centme", "A calm, private money manager", "https://centme.witsberry.com");
+            link_row(ui, p, Logo::Centme, "Centme", "A calm, private money manager", "https://centme.witsberry.com");
             w::hline(ui);
-            link_row(ui, p, p.cyan, "R", "RustPress", "Fast publishing that keeps your WordPress content", "https://rustpress.witsberry.com");
+            link_row(ui, p, Logo::RustPress, "RustPress", "Fast publishing that keeps your WordPress content", "https://rustpress.witsberry.com");
         });
 
         // Developer.

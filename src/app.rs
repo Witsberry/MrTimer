@@ -1996,6 +1996,10 @@ impl App {
                 "settings" => self.view = View::Settings,
                 "apps" => self.view = View::Apps,
                 "about" => self.view = View::About,
+                "about-tall" => {
+                    self.view = View::About;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1120.0, 1250.0)));
+                }
                 "splash" => self.splash = Some(Instant::now() - std::time::Duration::from_millis(1150)),
                 "entry" => {
                     self.view = View::Day;
