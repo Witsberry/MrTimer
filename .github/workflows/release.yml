@@ -84,7 +84,9 @@ jobs:
             </dict></array>
           </dict></plist>
           PLIST
-          codesign --force --deep --sign - "$app"
+          # No bundle signature: the in-app updater swaps the binary inside
+          # the bundle, which would break a bundle seal. The binary keeps
+          # the linker's own ad-hoc signature, which Apple silicon requires.
           (cd dist && ditto -c -k --keepParent Mr.Timer.app "mrtimer-${{ matrix.target }}.app.zip" && rm -rf Mr.Timer.app)
       - uses: actions/upload-artifact@v7
         with:

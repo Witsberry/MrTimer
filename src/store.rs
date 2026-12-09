@@ -152,17 +152,35 @@ fn load<T: DeserializeOwned + Default>(p: &Path) -> T {
 }
 
 fn save<T: Serialize>(p: &Path, v: &T, pretty: bool) -> std::io::Result<()> {
-    std::fs::create_dir_all(p.parent().unwrap())?;
-    let tmp = p.with_extension("tmp");
-    let bytes = if pretty { serde_json::to_vec_pretty(v)? } else { serde_json::to_vec(v)? };
-    std::fs::write(&tmp, bytes)?;
-    // Settings hold a Drive refresh token: keep files private to the user.
+    let parent = p.parent().unwrap();
+    std::fs::create_dir_all(parent)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
-    std::fs::rename(tmp, p)
+    let bytes = if pretty { serde_json::to_vec_pretty(v)? } else { serde_json::to_vec(v)? };
+    // Unique temp name: the CLI and the window may save at the same moment.
+    let tmp = p.with_extension(format!("tmp-{}-{}", std::process::id(), crate::model::new_id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    // Settings hold a Drive refresh token: private from the first byte.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let res = (|| {
+        use std::io::Write;
+        let mut f = opts.open(&tmp)?;
+        f.write_all(&bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, p)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Changes whenever the database is written by anyone (this app, the CLI,

@@ -37,8 +37,22 @@ fn desktop_file() -> Option<PathBuf> {
     share().map(|s| s.join("applications/mrtimer.desktop"))
 }
 
+/// Exec value per the Desktop Entry spec: quote, backslash-escape `"` `` ` ``
+/// `$` `\` inside the quotes, then escape that as a string value
+/// (`\` → `\\`), and double `%` (field codes).
+fn exec_arg(exe: &str) -> String {
+    let mut inner = String::new();
+    for c in exe.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            inner.push('\\');
+        }
+        inner.push(c);
+    }
+    format!("\"{}\"", inner.replace('\\', "\\\\").replace('%', "%%"))
+}
+
 fn entry(exe: &str) -> String {
-    let exe = format!("\"{}\"", exe.replace('\\', "\\\\").replace('"', "\\\""));
+    let exe = exec_arg(exe);
     format!(
         "[Desktop Entry]
 Type=Application
@@ -69,7 +83,10 @@ Exec={exe} break
 /// Writes the launcher, icons and file type. Returns the .desktop path.
 pub fn install() -> Result<PathBuf, String> {
     let share = share().ok_or("no home folder")?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::updates::exe().ok_or("cannot find the app's own file")?;
+    if exe.to_string_lossy().contains(['\n', '\r']) {
+        return Err("the app's path contains a line break".into());
+    }
     let w = |p: PathBuf, bytes: &[u8]| -> Result<(), String> {
         if let Some(d) = p.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -123,7 +140,11 @@ pub fn ensure() {
     if cfg!(debug_assertions) || std::env::var_os("MRTIMER_NO_DESKTOP").is_some() {
         return;
     }
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(exe) = crate::updates::exe() else { return };
+    // Never point the launcher at a file an update is about to remove.
+    if matches!(exe.extension().and_then(|x| x.to_str()), Some("old" | "update")) || exe.to_string_lossy().contains(['\n', '\r']) {
+        return;
+    }
     let Some(df) = desktop_file() else { return };
     let want = entry(&exe.to_string_lossy());
     if std::fs::read_to_string(&df).map(|s| s == want).unwrap_or(false) {
@@ -142,5 +163,11 @@ mod tests {
         assert!(e.contains("Exec=\"/opt/my apps/mrtimer\" %f"));
         assert!(e.contains("Icon=mrtimer"));
         assert!(e.contains("StartupWMClass=mrtimer"));
+    }
+
+    #[test]
+    fn exec_escapes_special_chars() {
+        assert_eq!(super::exec_arg("/a/50%/b"), "\"/a/50%%/b\"");
+        assert_eq!(super::exec_arg("/a/$x"), "\"/a/\\\\$x\"");
     }
 }

@@ -45,12 +45,17 @@ fn asset_name() -> String {
 /// `Ok(None)` when up to date.
 pub fn check() -> Result<Option<Release>, String> {
     let (owner, name) = repo().ok_or("No GitHub repository configured")?;
-    let mut r = agent()
+    let mut r = match agent()
         .get(format!("https://api.github.com/repos/{owner}/{name}/releases/latest"))
         .header("User-Agent", "mrtimer-updater")
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| e.to_string())?;
+    {
+        Ok(r) => r,
+        // No release published yet: nothing newer than this build.
+        Err(ureq::Error::StatusCode(404)) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
     let v: serde_json::Value = r.body_mut().read_json().map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().ok_or("No release found")?;
     if !newer(tag, env!("CARGO_PKG_VERSION")) {
@@ -75,6 +80,18 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
     Ok(buf)
 }
 
+/// The app's own path, read once at start. After an update renames the
+/// running file to `.old`, `current_exe()` on Linux points at that, so
+/// restart and the launcher must use this instead.
+pub fn exe() -> Option<std::path::PathBuf> {
+    static EXE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().ok()).clone()
+}
+
+fn is_leftover(p: &std::path::Path) -> bool {
+    matches!(p.extension().and_then(|x| x.to_str()), Some("old" | "update"))
+}
+
 /// Download, verify and swap the binary. Takes effect on next start.
 pub fn install(rel: &Release) -> Result<(), String> {
     let url = rel.asset_url.as_deref().ok_or("No download for this platform; use the release page")?;
@@ -85,13 +102,28 @@ pub fn install(rel: &Release) -> Result<(), String> {
     if expected.len() != 64 || got != expected {
         return Err("Checksum mismatch; update not installed".into());
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe().ok_or("Cannot find the app's own file")?;
+    if is_leftover(&exe) {
+        return Err("Restart Mr.Timer first, then update".into());
+    }
     let new = exe.with_extension("update");
-    std::fs::write(&new, &bin).map_err(|e| format!("Cannot write next to the app ({e}). Download manually."))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    let write = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o755);
+        }
+        let mut f = o.open(&new)?;
+        f.write_all(&bin)?;
+        // On disk before the swap, so a power cut cannot leave an empty app.
+        f.sync_all()
+    };
+    if let Err(e) = write() {
+        let _ = std::fs::remove_file(&new);
+        return Err(format!("Cannot write next to the app ({e}). Download manually."));
     }
     let old = exe.with_extension("old");
     let _ = std::fs::remove_file(&old);
@@ -99,20 +131,28 @@ pub fn install(rel: &Release) -> Result<(), String> {
     std::fs::rename(&exe, &old).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&new, &exe) {
         let _ = std::fs::rename(&old, &exe);
+        let _ = std::fs::remove_file(&new);
         return Err(e.to_string());
     }
+    #[cfg(unix)]
+    if let Some(dir) = exe.parent()
+        && let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
     Ok(())
 }
 
 /// Remove the previous binary left by an update.
 pub fn cleanup() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("old"));
-    }
+    if let Some(exe) = exe()
+        && !is_leftover(&exe) {
+            let _ = std::fs::remove_file(exe.with_extension("old"));
+            let _ = std::fs::remove_file(exe.with_extension("update"));
+        }
 }
 
 pub fn restart() {
-    if let Ok(exe) = std::env::current_exe() {
+    if let Some(exe) = exe() {
         let _ = std::process::Command::new(exe).spawn();
     }
 }

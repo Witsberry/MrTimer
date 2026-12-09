@@ -339,6 +339,20 @@ pub fn read_backup(path: &Path) -> Result<Data, String> {
     if ver > SCHEMA {
         return Err("This backup was made by a newer Mr.Timer. Update to open it.".into());
     }
+    // A backup may come from anywhere. Ours holds only plain tables: refuse
+    // views and triggers (a crafted view could loop forever) and run SQLite's
+    // own integrity check before reading a single row.
+    let _ = c.pragma_update(None, "trusted_schema", false);
+    let odd: i64 = c
+        .query_row("SELECT count(*) FROM sqlite_master WHERE type IN ('view', 'trigger')", [], |r| r.get(0))
+        .map_err(|_| "Not a Mr.Timer backup".to_string())?;
+    if odd > 0 {
+        return Err("Not a Mr.Timer backup".into());
+    }
+    let check: String = c.query_row("PRAGMA quick_check", [], |r| r.get(0)).map_err(|_| "The backup is damaged".to_string())?;
+    if check != "ok" {
+        return Err("The backup is damaged".into());
+    }
     let mut d = read(&c)?;
     d.normalize();
     Ok(d)
@@ -348,7 +362,15 @@ fn scratch(tag: &str) -> std::path::PathBuf {
     let mut b = [0u8; 6];
     let _ = getrandom::fill(&mut b);
     let n: String = b.iter().map(|x| format!("{x:02x}")).collect();
-    std::env::temp_dir().join(format!("mrtimer-{tag}-{n}.{EXT}"))
+    // In our own private data folder, not the shared temp folder.
+    let dir = crate::store::dir().join("tmp");
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    }
+    dir.join(format!("mrtimer-{tag}-{n}.{EXT}"))
 }
 
 /// A `.mrtimer` file as bytes (for upload).
@@ -362,6 +384,9 @@ pub fn backup_bytes(d: &Data) -> Result<Vec<u8>, String> {
 
 /// Parses `.mrtimer` bytes (from a download).
 pub fn backup_from_bytes(b: &[u8]) -> Result<Data, String> {
+    if b.len() > 200 << 20 {
+        return Err("File too large to be a Mr.Timer backup".into());
+    }
     let p = scratch("in");
     std::fs::write(&p, b).map_err(|x| x.to_string())?;
     let r = read_backup(&p);

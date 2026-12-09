@@ -32,6 +32,8 @@ const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const MIME: &str = "application/x-mrtimer";
 /// Daily backups kept in Drive.
 const KEEP: usize = 30;
+/// Largest Drive file we download (a decade of entries is a few MB).
+const MAX_DOWNLOAD: u64 = 200 << 20;
 
 /// Prefix on errors meaning the refresh token is dead and the user must
 /// sign in again. Every other failure (offline, 5xx) keeps the session.
@@ -55,7 +57,7 @@ fn random(n: usize) -> String {
     b64(&b)
 }
 
-fn enc(s: &str) -> String {
+pub(crate) fn enc(s: &str) -> String {
     let mut o = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
@@ -74,8 +76,10 @@ fn dec(s: &str) -> String {
     while i < b.len() {
         match b[i] {
             b'%' if i + 2 < b.len() => {
-                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
-                    o.push(v);
+                // Bytes, not str slices: a multi-byte char after % must not panic.
+                let hex = |c: u8| (c as char).to_digit(16);
+                if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                    o.push((h * 16 + l) as u8);
                     i += 3;
                     continue;
                 }
@@ -165,8 +169,11 @@ pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
         };
         sock.set_nonblocking(false).ok();
         sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
+        sock.set_write_timeout(Some(Duration::from_secs(5))).ok();
+        // Cap the request line: a client that never sends a newline cannot
+        // grow memory or hold the loop past the deadline.
         let mut line = String::new();
-        BufReader::new(&mut sock).read_line(&mut line).ok();
+        BufReader::new((&mut sock).take(8192)).read_line(&mut line).ok();
         let path = line.split_whitespace().nth(1).unwrap_or("");
         let query = path.split_once('?').map(|x| x.1).unwrap_or("");
         let mut code = None;
@@ -182,12 +189,14 @@ pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
                 }
             }
         }
-        if code.is_none() && err.is_none() {
-            // favicon or similar: ignore
-            let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+        // Only a reply carrying our state counts; anything else (favicon,
+        // another local process, a web page probing the port) is ignored and
+        // cannot cancel the sign-in.
+        if (code.is_none() && err.is_none()) || got_state.as_deref() != Some(state.as_str()) {
+            let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             continue;
         }
-        let ok = err.is_none() && got_state.as_deref() == Some(state.as_str());
+        let ok = err.is_none();
         let body = if ok {
             "<html><body style='font-family:system-ui;background:#0e0f11;color:#e8e9eb;display:grid;place-items:center;height:100vh;margin:0'>\
              <div><h2 style='font-weight:600'>mrtimer is connected to Google Drive</h2><p style='color:#8b9099'>You can close this tab.</p></div></body></html>"
@@ -202,10 +211,10 @@ pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
         if let Some(e) = err {
             return Err(format!("Google returned: {e}"));
         }
-        if !ok {
-            return Err("State mismatch in OAuth redirect".into());
+        match code {
+            Some(c) if ok => break c,
+            _ => return Err("Sign-in did not return a code".into()),
         }
-        break code.unwrap();
     };
 
     let mut form = vec![
@@ -372,7 +381,11 @@ fn download_bytes(a: &DriveAuth, id: &str) -> Result<Option<Vec<u8>>, String> {
         return Ok(None);
     }
     let mut buf = Vec::new();
-    r.body_mut().as_reader().read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    // Data files are small; refuse anything absurd instead of filling memory.
+    r.body_mut().as_reader().take(MAX_DOWNLOAD + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_DOWNLOAD {
+        return Err("The file in Drive is too large to be a Mr.Timer file".into());
+    }
     if !(200..300).contains(&status) {
         return Err(scope_err(format!("HTTP {status} downloading from Drive: {}", String::from_utf8_lossy(&buf).chars().take(200).collect::<String>())));
     }
@@ -555,5 +568,11 @@ mod tests {
         assert_eq!(enc("a b/c"), "a%20b%2Fc");
         assert_eq!(dec("4%2F0Ab+x"), "4/0Ab x");
         assert_eq!(dec("abc%"), "abc%");
+    }
+
+    #[test]
+    fn dec_survives_non_ascii() {
+        assert_eq!(super::dec("%aé"), "%aé");
+        assert_eq!(super::dec("a%20b+c"), "a b c");
     }
 }
