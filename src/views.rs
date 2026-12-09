@@ -21,7 +21,7 @@ pub enum Range {
 }
 
 impl Range {
-    fn dates(self, monday: bool) -> (NaiveDate, NaiveDate) {
+    pub fn dates(self, monday: bool) -> (NaiveDate, NaiveDate) {
         let t = model::today();
         let ws = model::week_start(t, monday);
         let ms = model::month_start(t);
@@ -34,6 +34,10 @@ impl Range {
             Range::All => (NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(), t + Duration::days(1)),
         }
     }
+}
+
+fn tile(caption: &'static str, value: &str, accent: Color32, value_color: Option<Color32>) -> crate::brand::Tile<'static> {
+    crate::brand::Tile { caption, value: value.to_owned(), accent, value_color, sub: None }
 }
 
 fn header(ui: &mut Ui, title: &str, sub: &str) {
@@ -95,21 +99,22 @@ impl App {
         let st = self.data.stats(a, b, now);
         let target = self.data.target_secs(day);
         let absence = self.data.absence_on(day).cloned();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 40.0;
-            w::stat(ui, "Worked", &timefmt::hm(st.work), None);
-            w::stat(ui, "Breaks", &timefmt::hm(st.brk), None);
+        let mut tl: Vec<crate::brand::Tile> = Vec::new();
+        {
+            tl.push(tile("Worked", &timefmt::hm(st.work), p.accent, None));
+            tl.push(tile("Breaks", &timefmt::hm(st.brk), p.brk, None));
             let tgt = match &absence {
                 Some(a) => format!("{} · {}", timefmt::hm(target), a.kind.label()),
                 None => timefmt::hm(target),
             };
-            w::stat(ui, "Target", &tgt, None);
+            tl.push(tile("Target", &tgt, p.cyan, None));
             let bal = st.work - target;
-            w::stat(ui, "Balance", &timefmt::signed_hm(bal), Some(if bal >= 0 { p.good } else { p.muted }));
+            tl.push(tile("Balance", &timefmt::signed_hm(bal), p.violet, Some(if bal >= 0 { p.good } else { p.muted })));
             if st.open + st.paid > 0.0 {
-                w::stat(ui, "Earned", &self.money(st.open + st.paid), None);
+                tl.push(tile("Earned", &self.money(st.open + st.paid), p.good, None));
             }
-        });
+        }
+        crate::brand::tiles(ui, &p, &tl);
         ui.add_space(18.0);
 
         // Entries of the day, including those crossing midnight.
@@ -364,7 +369,15 @@ impl App {
                 &format!("Week {}", ws.iso_week().week()),
                 &format!("{} – {}", ws.format("%-d %b"), days[6].format("%-d %b %Y")),
             );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| nav(self, ui, cur));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if w::button(ui, w::Kind::Subtle, Some(Icon::Plus), "Log time").on_hover_text("Add time to any day, including past ones (Ctrl+N)").clicked() {
+                    let today = model::today();
+                    let d = if (ws..ws + Duration::days(7)).contains(&today) { today } else { ws };
+                    self.open_new_entry(d, None, None);
+                }
+                ui.add_space(8.0);
+                nav(self, ui, cur)
+            });
         });
         ui.add_space(18.0);
 
@@ -387,19 +400,20 @@ impl App {
 
         let total: i64 = day_work.iter().sum();
         let tgt: i64 = day_target.iter().sum();
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 40.0;
-            w::stat(ui, "Worked", &timefmt::hm(total), None);
-            w::stat(ui, "Target", &timefmt::hm(tgt), None);
+        let mut tl: Vec<crate::brand::Tile> = Vec::new();
+        {
+            tl.push(tile("Worked", &timefmt::hm(total), p.accent, None));
+            tl.push(tile("Target", &timefmt::hm(tgt), p.cyan, None));
             let bal = total - tgt;
-            w::stat(ui, "Balance", &timefmt::signed_hm(bal), Some(if bal >= 0 { p.good } else { p.muted }));
+            tl.push(tile("Balance", &timefmt::signed_hm(bal), p.violet, Some(if bal >= 0 { p.good } else { p.muted })));
             let (a, _) = model::day_range(days[0]);
             let (_, b) = model::day_range(days[6]);
             let st = self.data.stats(a, b, now);
             if st.open + st.paid > 0.0 {
-                w::stat(ui, "Earned", &self.money(st.open + st.paid), None);
+                tl.push(tile("Earned", &self.money(st.open + st.paid), p.good, None));
             }
-        });
+        }
+        crate::brand::tiles(ui, &p, &tl);
         ui.add_space(20.0);
 
         // Bars
@@ -485,6 +499,7 @@ impl App {
         w::hline(ui);
 
         let mut goto = None;
+        let mut log: Option<(Option<Id>, NaiveDate)> = None;
         for row in &rows {
             let mut cells_txt: [(String, Color32, bool); 8] = Default::default();
             let mut tot = 0;
@@ -502,7 +517,11 @@ impl App {
                 w::project_label(ui, color, &name, false);
             }, false, true);
             if let Some(i) = g {
-                goto = Some(days[i]);
+                if cells.contains_key(&(row.clone(), i)) {
+                    goto = Some(days[i]);
+                } else {
+                    log = Some((row.clone(), days[i]));
+                }
             }
         }
         if rows.is_empty() {
@@ -537,6 +556,14 @@ impl App {
             self.day = d;
             self.view = View::Day;
         }
+        if let Some((proj, d)) = log {
+            self.open_new_entry(d, None, None);
+            if let Some(ed) = &mut self.edit {
+                ed.project = proj;
+            }
+        }
+        ui.add_space(10.0);
+        w::muted(ui, "Click an empty cell to log time for that project and day, or a filled one to open the day.");
     }
 
     // =====================================================================
@@ -700,16 +727,17 @@ impl App {
                 open += amt
             }
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 40.0;
-            w::stat(ui, "Tracked", &timefmt::hm(total), None);
+        let mut tl: Vec<crate::brand::Tile> = Vec::new();
+        {
+            tl.push(tile("Tracked", &timefmt::hm(total), p.accent, None));
             if pr.rate > 0.0 {
-                w::stat(ui, "Rate", &format!("{}/h", self.money(pr.rate)), None);
-                w::stat(ui, "Open", &self.money(open), Some(if open > 0.0 { p.warn } else { p.text }));
-                w::stat(ui, "Paid", &self.money(paid), Some(p.good));
-                w::stat(ui, "Total", &self.money(open + paid), None);
+                tl.push(tile("Rate", &format!("{}/h", self.money(pr.rate)), p.pink, None));
+                tl.push(tile("Open", &self.money(open), p.warn, Some(if open > 0.0 { p.warn } else { p.text })));
+                tl.push(tile("Paid", &self.money(paid), p.good, Some(p.good)));
+                tl.push(tile("Total", &self.money(open + paid), p.good, None));
             }
-        });
+        }
+        crate::brand::tiles(ui, &p, &tl);
         ui.add_space(18.0);
         if entries.is_empty() {
             w::muted(ui, "No time tracked on this project yet.");
@@ -959,9 +987,13 @@ impl App {
             };
             header(ui, "Reports", &sub);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if w::button(ui, w::Kind::Subtle, None, "Export CSV").clicked() {
+                if w::button(ui, w::Kind::Subtle, None, "CSV").on_hover_text("Export CSV").clicked() {
                     let range = if self.report_range == Range::All { None } else { Some((a, b)) };
                     self.export_csv(range, &format!("mrtimer-{}-{}.csv", d0, d1 - Duration::days(1)));
+                }
+                if w::button(ui, w::Kind::Subtle, None, "Excel").on_hover_text("Export .xlsx").clicked() {
+                    let range = if self.report_range == Range::All { None } else { Some((a, b)) };
+                    self.export_xlsx(range, &format!("mrtimer-{}-{}.xlsx", d0, d1 - Duration::days(1)));
                 }
                 if w::button(ui, w::Kind::Subtle, None, "Print / PDF").on_hover_text("Opens a printable timesheet in your browser").clicked() {
                     let title = if self.report_range == Range::All { "All time".to_owned() } else {
@@ -1011,22 +1043,23 @@ impl App {
                 d += Duration::days(1);
             }
         }
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 40.0;
-            w::stat(ui, "Worked", &timefmt::hm(st.work), None);
+        let mut tl: Vec<crate::brand::Tile> = Vec::new();
+        {
+            tl.push(tile("Worked", &timefmt::hm(st.work), p.accent, None));
             if self.report_range != Range::All {
-                w::stat(ui, "Target to date", &timefmt::hm(tgt), None);
+                tl.push(tile("Target to date", &timefmt::hm(tgt), p.cyan, None));
                 let bal = st.work - tgt;
-                w::stat(ui, "Balance", &timefmt::signed_hm(bal), Some(if bal >= 0 { p.good } else { p.muted }));
+                tl.push(tile("Balance", &timefmt::signed_hm(bal), p.violet, Some(if bal >= 0 { p.good } else { p.muted })));
                 if worked_days > 0 {
-                    w::stat(ui, "Per worked day", &timefmt::hm(st.work / worked_days), None);
+                    tl.push(tile("Per worked day", &timefmt::hm(st.work / worked_days), p.pink, None));
                 }
             }
             if st.open + st.paid > 0.0 {
-                w::stat(ui, "Open", &self.money(st.open), Some(p.warn));
-                w::stat(ui, "Paid", &self.money(st.paid), Some(p.good));
+                tl.push(tile("Open", &self.money(st.open), p.warn, Some(p.warn)));
+                tl.push(tile("Paid", &self.money(st.paid), p.good, Some(p.good)));
             }
-        });
+        }
+        crate::brand::tiles(ui, &p, &tl);
         ui.add_space(24.0);
         w::section_title(ui, "By project");
         ui.add_space(8.0);
@@ -1070,6 +1103,104 @@ impl App {
             Ok(n) => self.notify(format!("Exported {n} entries")),
             Err(e) => self.notify_err(format!("Export failed: {e}")),
         }
+    }
+
+    pub fn export_xlsx(&mut self, range: Option<(i64, i64)>, name: &str) {
+        let Some(path) = rfd::FileDialog::new().set_file_name(name).add_filter("Excel", &["xlsx"]).save_file() else { return };
+        match crate::xlsx::export(&self.data, &path, range) {
+            Ok(n) => self.notify(format!("Exported {n} entries")),
+            Err(e) => self.notify_err(format!("Export failed: {e}")),
+        }
+    }
+
+    /// Install / restart / release-page buttons for an available update.
+    pub fn update_actions(&mut self, ui: &mut Ui) {
+        let Some(rel) = self.update.clone() else { return };
+        if self.update_installed {
+            if w::button(ui, w::Kind::Primary, None, "Restart now").clicked() {
+                let ctx = ui.ctx().clone();
+                self.restart_now(&ctx);
+            }
+            return;
+        }
+        if rel.asset_url.is_some()
+            && w::button(ui, w::Kind::Primary, None, &if self.update_busy { "Installing…".to_owned() } else { format!("Install {}", rel.version) }).clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.install_update(&ctx);
+        }
+        if w::button(ui, w::Kind::Ghost, None, "Release notes").clicked() {
+            let _ = open::that_detached(&rel.page);
+        }
+    }
+
+    // =====================================================================
+    // Apps (usage)
+    // =====================================================================
+    pub fn view_apps(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        let (d0, d1) = self.report_range.dates(self.data.prefs.week_starts_monday);
+        ui.horizontal(|ui| {
+            header(ui, "App usage", "Which apps had your attention. Private to this device.");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let mut on = self.settings.track_apps;
+                if w::switch(ui, &mut on).changed() {
+                    self.settings.track_apps = on;
+                    self.touch_settings();
+                }
+                w::muted(ui, "Recording");
+            });
+        });
+        ui.add_space(14.0);
+        let mut r = self.report_range;
+        if w::segmented(
+            ui,
+            &mut r,
+            &[
+                (Range::ThisWeek, "This week"),
+                (Range::LastWeek, "Last week"),
+                (Range::ThisMonth, "This month"),
+                (Range::LastMonth, "Last month"),
+                (Range::ThisYear, "This year"),
+            ],
+        ) {
+            self.report_range = r;
+        }
+        ui.add_space(20.0);
+        let rows = self.usage.range(d0, d1);
+        if rows.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(RichText::new("No app usage recorded").font(theme::fm(15.0)).color(p.muted));
+                w::muted(ui, if self.settings.track_apps { "Data appears after a few minutes of work." } else { "Turn on recording to see where your time goes." });
+            });
+            return;
+        }
+        let total: u32 = rows.iter().map(|r| r.1).sum();
+        let max = rows[0].1.max(1) as f32;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (i, (name, secs)) in rows.iter().enumerate() {
+                let width = ui.available_width();
+                let (r, _) = ui.allocate_exact_size(vec2(width, 46.0), Sense::hover());
+                let y = r.center().y;
+                let c = theme::project_color(model::PALETTE[i % model::PALETTE.len()]);
+                let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                let badge = Rect::from_center_size(pos2(r.left() + 16.0, y), vec2(30.0, 30.0));
+                ui.painter().rect_filled(badge, CornerRadius::same(8), theme::tint(c, p.surface, 0.22));
+                ui.painter().text(badge.center(), Align2::CENTER_CENTER, initial, theme::fb(14.0), c);
+                ui.painter().text(pos2(r.left() + 44.0, y - 9.0), Align2::LEFT_CENTER, name, theme::fm(13.5), p.text);
+                let bar = Rect::from_min_size(pos2(r.left() + 44.0, y + 6.0), vec2(width - 44.0 - 150.0, 6.0));
+                w::rounded_bar(ui, bar, *secs as f32 / max, c, p.panel);
+                ui.painter().text(pos2(r.right() - 60.0, y), Align2::RIGHT_CENTER, timefmt::human(*secs as i64), theme::mono(13.0), p.text);
+                ui.painter().text(pos2(r.right(), y), Align2::RIGHT_CENTER, format!("{:.0}%", *secs as f32 / total as f32 * 100.0), theme::mono(12.0), p.muted);
+            }
+            ui.add_space(16.0);
+            if w::button(ui, w::Kind::Ghost, Some(Icon::Trash), "Clear app history").clicked() {
+                self.usage.clear();
+                self.usage.save();
+            }
+            ui.add_space(20.0);
+        });
     }
 
     pub fn import_csv(&mut self) {
@@ -1195,16 +1326,48 @@ impl App {
             });
 
             settings_group(ui, "Automation", |ui| {
-                setting_row(ui, "Start timer when mrtimer opens", "Pair with launching mrtimer at login for hands-free tracking.", |ui| {
+                setting_row(ui, "Start timer when Mr.Timer opens", "Pair with launching Mr.Timer at login for hands-free tracking.", |ui| {
                     if w::switch(ui, &mut self.settings.auto_start).changed() {
                         self.touch_settings();
                     }
                 });
-                setting_row(ui, "Stop timer when mrtimer quits", "", |ui| {
+                setting_row(ui, "Stop timer when Mr.Timer quits", "", |ui| {
                     if w::switch(ui, &mut self.settings.stop_on_quit).changed() {
                         self.touch_settings();
                     }
                 });
+                setting_row(ui, "When the screen locks", "Applied at the moment of locking. Break mode resumes work when you unlock.", |ui| {
+                    use crate::store::LockAction;
+                    let mut v = self.settings.lock_action;
+                    if w::segmented(ui, &mut v, &[(LockAction::Nothing, "Keep running"), (LockAction::Break, "Start break"), (LockAction::Stop, "Stop")]) {
+                        self.settings.lock_action = v;
+                        self.touch_settings();
+                    }
+                });
+                let wl = crate::app::is_wayland();
+                setting_row(
+                    ui,
+                    "Closing the window keeps Mr.Timer in the tray",
+                    if wl { "On Wayland the window is minimised instead of hidden. Quit from the tray menu or with Ctrl+Q." } else { "Quit from the tray menu or with Ctrl+Q." },
+                    |ui| {
+                        if w::switch(ui, &mut self.settings.close_to_tray).changed() {
+                            self.touch_settings();
+                        }
+                    },
+                );
+                #[cfg(target_os = "linux")]
+                if wl || self.settings.prefer_x11 {
+                    setting_row(
+                        ui,
+                        "Run through XWayland",
+                        "Lets the tray hide and reopen the window, which Wayland does not allow. May look softer with fractional scaling. Takes effect after a restart.",
+                        |ui| {
+                            if w::switch(ui, &mut self.settings.prefer_x11).changed() {
+                                self.touch_settings();
+                            }
+                        },
+                    );
+                }
                 ui.add_space(4.0);
                 w::muted(ui, "Command line: mrtimer start <project> -m <note>, stop, break, toggle, status, today. Bind them to global hotkeys in your OS.");
             });
@@ -1214,7 +1377,7 @@ impl App {
                 setting_row(
                     ui,
                     "Detect forgotten timers",
-                    "When the computer sleeps or mrtimer is closed while a timer runs, offer to stop it at the moment you left.",
+                    "When the computer sleeps or Mr.Timer is closed while a timer runs, offer to stop it at the moment you left.",
                     |ui| {
                         if w::switch(ui, &mut self.settings.forgotten_enabled).changed() {
                             self.touch_settings();
@@ -1235,6 +1398,41 @@ impl App {
                 }
             });
 
+            settings_group(ui, "App usage", |ui| {
+                setting_row(ui, "Record which app is in front", "Sampled every 5 seconds. Stays on this device and is never synced.", |ui| {
+                    if w::switch(ui, &mut self.settings.track_apps).changed() {
+                        self.touch_settings();
+                    }
+                });
+                if self.settings.track_apps {
+                    setting_row(ui, "Only while a work timer runs", "", |ui| {
+                        if w::switch(ui, &mut self.settings.apps_only_while_running).changed() {
+                            self.touch_settings();
+                        }
+                    });
+                    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+                        w::muted(ui, "Wayland: works on Hyprland and Sway, and on GNOME with the “Focused Window D-Bus” extension. Elsewhere only X11 apps are seen.");
+                    }
+                }
+            });
+
+            if crate::updates::repo().is_some() {
+                settings_group(ui, "Updates", |ui| {
+                    setting_row(ui, "Check for updates daily", "", |ui| {
+                        if w::switch(ui, &mut self.settings.check_updates).changed() {
+                            self.touch_settings();
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if w::button(ui, w::Kind::Subtle, None, if self.update_busy { "Checking…" } else { "Check now" }).clicked() {
+                            let ctx = ui.ctx().clone();
+                            self.check_updates(&ctx, true);
+                        }
+                        self.update_actions(ui);
+                    });
+                });
+            }
+
             // Data
             settings_group(ui, "Data", |ui| {
                 ui.horizontal(|ui| {
@@ -1244,12 +1442,15 @@ impl App {
                     if w::button(ui, w::Kind::Subtle, None, "Export all as CSV…").clicked() {
                         self.export_csv(None, &format!("mrtimer-all-{}.csv", model::today()));
                     }
+                    if w::button(ui, w::Kind::Subtle, None, "Export all as Excel…").clicked() {
+                        self.export_xlsx(None, &format!("mrtimer-all-{}.xlsx", model::today()));
+                    }
                     if w::button(ui, w::Kind::Ghost, None, "Open data folder").clicked() {
                         let _ = open::that_detached(crate::store::dir());
                     }
                 });
                 ui.add_space(6.0);
-                w::muted(ui, "Import reads mrtimer, Toggl, Clockify and Harvest style CSV columns. Duplicates are skipped.");
+                w::muted(ui, "Import reads Mr.Timer, Toggl, Clockify and Harvest style CSV columns. Duplicates are skipped.");
                 ui.add_space(2.0);
                 ui.label(RichText::new(crate::store::data_path().display().to_string()).font(theme::mono(11.5)).color(p.faint));
             });
@@ -1258,7 +1459,7 @@ impl App {
             self.sync_settings(ui);
             ui.add_space(30.0);
             ui.horizontal(|ui| {
-                w::muted(ui, format!("mrtimer {}", env!("CARGO_PKG_VERSION")));
+                w::muted(ui, format!("Mr.Timer {}", env!("CARGO_PKG_VERSION")));
                 ui.add_space(10.0);
                 for (k, d) in [("Space", "start/stop"), ("B", "break"), ("Ctrl K", "note"), ("Ctrl N", "add"), ("Ctrl M", "compact"), ("← →", "navigate")] {
                     w::kbd(ui, k);
@@ -1412,3 +1613,169 @@ fn setting_row(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui)) 
     ui.add_space(6.0);
 }
 
+
+// =====================================================================
+// About
+// =====================================================================
+
+const WITSBERRY_URL: &str = "https://witsberry.com";
+
+/// A full-width clickable row: accent chip, title, subtitle, arrow.
+fn link_row(ui: &mut Ui, p: &Pal, accent: Color32, initial: &str, title: &str, sub: &str, url: &str) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
+    let hov = resp.hovered();
+    if hov {
+        ui.painter().rect_filled(r, CornerRadius::same(10), p.hover.gamma_multiply(0.7));
+    }
+    let chip = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(36.0, 36.0));
+    ui.painter().rect_filled(chip, CornerRadius::same(10), theme::tint(accent, p.surface, 0.18));
+    ui.painter().text(chip.center(), Align2::CENTER_CENTER, initial, theme::fb(15.0), accent);
+    ui.painter().text(pos2(chip.right() + 14.0, r.center().y - 9.0), Align2::LEFT_CENTER, title, theme::fm(14.0), p.text);
+    ui.painter().text(pos2(chip.right() + 14.0, r.center().y + 10.0), Align2::LEFT_CENTER, sub, theme::f(12.5), p.muted);
+    let a = pos2(r.right() - 22.0, r.center().y);
+    w::paint_icon(ui.painter(), Rect::from_center_size(a, vec2(14.0, 14.0)), Icon::Right, if hov { p.text } else { p.faint });
+    if resp.clicked() {
+        let _ = open::that_detached(url);
+    }
+}
+
+impl App {
+    pub fn view_about(&mut self, ui: &mut Ui) {
+        let p = pal(ui.ctx());
+        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
+            let width = ui.available_width().min(720.0);
+            let pad = ((ui.available_width() - width) / 2.0).max(0.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    self.about_body(ui, &p);
+                });
+            });
+        });
+    }
+
+    fn about_body(&mut self, ui: &mut Ui, p: &Pal) {
+        // The app.
+        w::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                crate::brand::mark(ui.painter(), r, 1.0, 1.0);
+                ui.add_space(14.0);
+                let fs = 30.0;
+                let wd = ui.painter().layout_no_wrap(crate::brand::NAME.into(), theme::fb(fs), p.text).size().x;
+                let (r, _) = ui.allocate_exact_size(vec2(wd, 36.0), Sense::hover());
+                crate::brand::wordmark(ui.painter(), r.left_center(), fs, p.text, 1.0);
+                ui.add_space(4.0);
+                ui.label(RichText::new(crate::brand::TAGLINE).font(theme::fm(14.0)).color(p.muted));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(format!("Version {} · {}", env!("CARGO_PKG_VERSION"), crate::updates::TARGET))
+                        .font(theme::mono(11.5))
+                        .color(p.faint),
+                );
+                ui.add_space(14.0);
+                ui.label(
+                    RichText::new(
+                        "A fast, private time tracker. Your timesheets live on this computer, \
+                         and sync goes only to your own Google Drive.",
+                    )
+                    .color(p.muted),
+                );
+                ui.add_space(8.0);
+            });
+        });
+
+        // The maker.
+        ui.add_space(22.0);
+        w::section_title(ui, "Made by");
+        ui.add_space(8.0);
+        w::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let r = crate::brand::witsberry_logo(ui, 30.0, p.text, p.surface);
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let _ = open::that_detached(WITSBERRY_URL);
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Signed software, built to the WB-12 standard.").font(theme::fb(15.0)));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Witsberry builds the software businesses run on, checks it against twelve production checks, \
+                     then runs it or hands it all over. Mr.Timer is built the same way.",
+                )
+                .color(p.muted),
+            );
+            ui.add_space(14.0);
+            if w::button(ui, w::Kind::Subtle, Some(Icon::Right), "Visit witsberry.com").clicked() {
+                let _ = open::that_detached(WITSBERRY_URL);
+            }
+        });
+
+        // What Witsberry offers.
+        ui.add_space(22.0);
+        w::section_title(ui, "From Witsberry");
+        ui.add_space(8.0);
+        w::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            link_row(ui, p, crate::brand::BERRY, "W", "Software built for your business", "Designed, built and checked to WB-12, then run for you or handed over", WITSBERRY_URL);
+            w::hline(ui);
+            link_row(ui, p, p.violet, "c", "Centme", "A calm, private money manager", "https://centme.witsberry.com");
+            w::hline(ui);
+            link_row(ui, p, p.cyan, "R", "RustPress", "Fast publishing that keeps your WordPress content", "https://rustpress.witsberry.com");
+        });
+
+        // Developer.
+        ui.add_space(22.0);
+        w::section_title(ui, "Developer");
+        ui.add_space(8.0);
+        w::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::Grid::new("dev").num_columns(2).spacing(vec2(24.0, 10.0)).show(ui, |ui| {
+                for (k, v) in [
+                    ("Developer", "Witsberry Ltd"),
+                    ("Registered", "England & Wales, no. 13858949"),
+                    ("Address", "128 City Road, London EC1V 2NX, United Kingdom"),
+                    ("Established", "2015"),
+                ] {
+                    w::muted(ui, k);
+                    ui.label(RichText::new(v).font(theme::fm(13.5)));
+                    ui.end_row();
+                }
+            });
+        });
+
+        // Privacy and open source.
+        ui.add_space(22.0);
+        w::section_title(ui, "Privacy & open source");
+        ui.add_space(8.0);
+        w::card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(
+                    "No account, no analytics. Witsberry never receives your timesheets. Network use: your own \
+                     Google Drive (if connected), public holidays from date.nager.at (if you load them) and \
+                     update checks against GitHub Releases (if enabled).",
+                )
+                .color(p.muted),
+            );
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(
+                    "Built with Rust, egui and eframe, chrono, serde, ureq and rustls. Fonts: Geist and Archivo, \
+                     under the SIL Open Font License.",
+                )
+                .color(p.muted),
+            );
+        });
+        ui.add_space(22.0);
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(format!("© {} Witsberry Ltd. All rights reserved.", model::today().year())).font(theme::f(11.5)).color(p.faint));
+        });
+        ui.add_space(28.0);
+    }
+}

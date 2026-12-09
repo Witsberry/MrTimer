@@ -20,17 +20,20 @@ pub enum View {
     Projects,
     Calendar,
     Reports,
+    Apps,
     Settings,
+    About,
 }
 
 impl View {
-    pub const ALL: [(View, &'static str, &'static str); 6] = [
+    pub const ALL: [(View, &'static str, &'static str); 7] = [
         (View::Day, "Today", "1"),
         (View::Week, "Timesheet", "2"),
         (View::Projects, "Projects", "3"),
         (View::Calendar, "Calendar", "4"),
         (View::Reports, "Reports", "5"),
-        (View::Settings, "Settings", "6"),
+        (View::Apps, "Apps", "6"),
+        (View::Settings, "Settings", "7"),
     ];
 }
 
@@ -41,6 +44,8 @@ pub struct EntryEdit {
     pub date: NaiveDate,
     pub start: String,
     pub end: String,
+    /// Duration as typed; editing it moves the end time.
+    pub dur: String,
     pub running: bool,
     pub note: String,
     pub paid: bool,
@@ -106,6 +111,25 @@ pub struct App {
     disk_mtime: Option<std::time::SystemTime>,
     last_disk_check: Instant,
     pub holiday_busy: bool,
+    tray: Option<crate::tray::Tray>,
+    tray_rx: Receiver<crate::tray::TrayCmd>,
+    tray_last: Option<crate::tray::TrayState>,
+    quitting: bool,
+    hidden: bool,
+    pub usage: crate::activity::Usage,
+    usage_dirty: bool,
+    last_usage_save: Instant,
+    act_flags: Arc<crate::activity::Flags>,
+    act_rx: Receiver<crate::activity::Event>,
+    /// Work to resume when the screen unlocks after an automatic break.
+    lock_resume: Option<(Option<Id>, String)>,
+    pub update: Option<crate::updates::Release>,
+    pub update_busy: bool,
+    pub update_installed: bool,
+    upd_tx: Sender<UpdMsg>,
+    upd_rx: Receiver<UpdMsg>,
+    /// Opening animation start; None once it has played.
+    splash: Option<Instant>,
     #[cfg(debug_assertions)]
     shots: Option<ShotState>,
 }
@@ -117,10 +141,21 @@ struct ShotState {
     step: usize,
     frames: u32,
     pending: Arc<std::sync::atomic::AtomicBool>,
+    waited: u32,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "linux")]
+        if let Some(w) = std::env::var_os("MRTIMER_WAYLAND_DISPLAY") {
+            // SAFETY: no other threads of ours run yet; the event loop has
+            // already chosen its backend.
+            unsafe {
+                std::env::set_var("WAYLAND_DISPLAY", w);
+                std::env::remove_var("MRTIMER_WAYLAND_DISPLAY");
+            }
+            X11_FORCED.store(true, Ordering::Relaxed);
+        }
         let data = store::load_data();
         let settings = store::load_settings();
         theme::install_fonts(&cc.egui_ctx);
@@ -131,6 +166,14 @@ impl App {
         let (sleep_tx, sleep_rx) = channel();
         let alive = Arc::new(AtomicI64::new(now_s()));
         spawn_watchdog(alive.clone(), sleep_tx, cc.egui_ctx.clone());
+
+        let (tray_tx, tray_rx) = channel();
+        let tray = crate::tray::Tray::new(tray_tx, cc.egui_ctx.clone());
+        let (act_tx, act_rx) = channel();
+        let act_flags: Arc<crate::activity::Flags> = Default::default();
+        crate::activity::spawn(act_flags.clone(), act_tx, cc.egui_ctx.clone());
+        let (upd_tx, upd_rx) = channel();
+        crate::updates::cleanup();
 
         let today = model::today();
         let mut app = Self {
@@ -167,12 +210,30 @@ impl App {
             disk_mtime: store::data_mtime(),
             last_disk_check: Instant::now(),
             holiday_busy: false,
+            tray,
+            tray_rx,
+            tray_last: None,
+            quitting: false,
+            hidden: false,
+            usage: crate::activity::Usage::load(),
+            usage_dirty: false,
+            last_usage_save: Instant::now(),
+            act_flags,
+            act_rx,
+            lock_resume: None,
+            update: None,
+            update_busy: false,
+            update_installed: false,
+            upd_tx,
+            upd_rx,
+            splash: (std::env::var_os("MRTIMER_SHOTS").is_none() && std::env::var_os("MRTIMER_NO_SPLASH").is_none()).then(Instant::now),
             #[cfg(debug_assertions)]
             shots: std::env::var("MRTIMER_SHOTS").ok().map(|d| ShotState {
                 dir: d.into(),
                 step: 0,
                 frames: 0,
                 pending: Default::default(),
+                waited: 0,
             }),
         };
 
@@ -186,7 +247,7 @@ impl App {
                         entry: e.id.clone(),
                         at: last_seen,
                         reason: format!(
-                            "mrtimer was closed from {} until now ({}). The timer kept running.",
+                            "Mr.Timer was closed from {} until now ({}). The timer kept running.",
                             app.fmt_ts(last_seen),
                             timefmt::human(gap)
                         ),
@@ -197,6 +258,9 @@ impl App {
         app.settings_dirty = true;
         if app.settings.auto_start && app.data.running().is_none() && app.forgotten.is_none() {
             app.start_work();
+        }
+        if app.settings.check_updates && crate::updates::repo().is_some() && now_s() - app.settings.last_update_check > 86400 {
+            app.check_updates(&cc.egui_ctx, false);
         }
         if app.drive_connected() && app.settings.auto_sync {
             app.sync_due = Some(Instant::now());
@@ -455,6 +519,7 @@ impl App {
             date: day,
             start: self.fmt_time(s.with_second(0).unwrap()),
             end: self.fmt_time(e.with_second(0).unwrap()),
+            dur: timefmt::hm((e - s).num_seconds().rem_euclid(86400)),
             running: false,
             note: String::new(),
             paid: false,
@@ -472,6 +537,7 @@ impl App {
             date: s.date_naive(),
             start: self.fmt_time(s.time()),
             end: e.end.map(|x| self.fmt_time(model::to_local(x).time())).unwrap_or_default(),
+            dur: e.end.map(|x| timefmt::hm(x - e.start)).unwrap_or_default(),
             running: e.end.is_none(),
             note: e.note.clone(),
             paid: e.paid,
@@ -531,6 +597,10 @@ impl App {
         if cmd(Key::Enter) {
             self.toggle();
         }
+        if cmd(Key::Q) {
+            self.quitting = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if typing {
             return;
         }
@@ -545,7 +615,7 @@ impl App {
                 self.start_break();
             }
         }
-        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6].into_iter().enumerate() {
+        for (i, k) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7].into_iter().enumerate() {
             if plain(k) {
                 self.view = View::ALL[i].0;
                 self.proj_open = None;
@@ -867,32 +937,123 @@ impl App {
 
     // ---------- sidebar ----------
 
+    /// Opening: the mark pops in and its dial sweeps round, the name rises,
+    /// Witsberry signs the foot; then it fades into the app. ~1.7 s, click
+    /// to skip.
+    fn splash_ui(&mut self, ctx: &egui::Context) {
+        const PLAY: f32 = 1.35;
+        const FADE: f32 = 0.35;
+        let Some(t0) = self.splash else { return };
+        let t = t0.elapsed().as_secs_f32();
+        if t > PLAY + FADE {
+            self.splash = None;
+            return;
+        }
+        let p = pal(ctx);
+        let fade = 1.0 - crate::brand::part(t, PLAY, PLAY + FADE);
+        let k = (t / PLAY).min(1.0);
+        use crate::brand::{ease, ease_back, part};
+        let tile = ease_back(part(k, 0.0, 0.32));
+        let arc = ease(part(k, 0.14, 0.7));
+        let word = ease(part(k, 0.45, 0.8));
+        let foot = ease(part(k, 0.6, 1.0));
+        let screen = ctx.content_rect();
+        let mut skip = false;
+        egui::Area::new(egui::Id::unique("splash"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .interactable(true)
+            .show(ctx, |ui| {
+                let (r, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                skip = resp.clicked();
+                let painter = ui.painter();
+                painter.rect_filled(r, 0.0, p.bg.gamma_multiply(fade));
+                // Coral glow opening behind the mark.
+                let c = r.center() - vec2(0.0, 30.0);
+                for i in 0..14 {
+                    let f = i as f32 / 14.0;
+                    painter.circle_filled(c, (60.0 + 220.0 * f) * (0.6 + 0.4 * arc), p.accent.gamma_multiply(0.012 * fade * (1.0 - f)));
+                }
+                let size = 104.0;
+                let m = egui::Rect::from_center_size(c, vec2(size, size));
+                if fade < 1.0 {
+                    crate::brand::mark(painter, m, arc, tile * (0.98 + 0.02 * fade));
+                } else {
+                    crate::brand::mark(painter, m, arc, tile);
+                }
+                let wy = m.bottom() + 40.0 + 12.0 * (1.0 - word);
+                let fs = 38.0;
+                let w = painter.layout_no_wrap(crate::brand::NAME.into(), theme::fb(fs), p.text).size().x;
+                crate::brand::wordmark(painter, egui::pos2(c.x - w / 2.0, wy), fs, p.text, word * fade);
+                painter.text(
+                    egui::pos2(c.x, wy + 34.0 + 8.0 * (1.0 - word)),
+                    egui::Align2::CENTER_CENTER,
+                    crate::brand::TAGLINE,
+                    theme::fm(14.0),
+                    p.muted.gamma_multiply(word * fade),
+                );
+                // Footer: by witsberry.
+                let fy = r.bottom() - 44.0;
+                let a = foot * fade;
+                let by = painter.layout_no_wrap("by".into(), theme::f(12.5), p.faint.gamma_multiply(a));
+                let wsize = 20.0;
+                let wg = painter.layout_no_wrap("witsberry".into(), theme::witsberry(wsize * 0.77), p.text.gamma_multiply(a));
+                let total = by.size().x + 8.0 + wsize * 1.27 + wg.size().x;
+                let mut x = c.x - total / 2.0;
+                painter.galley(egui::pos2(x, fy - by.size().y / 2.0), by.clone(), p.faint);
+                x += by.size().x + 8.0;
+                if a > 0.02 {
+                    let mr = egui::Rect::from_min_size(egui::pos2(x, fy - wsize / 2.0), vec2(wsize, wsize));
+                    let ink = p.text.gamma_multiply(a);
+                    let mut faded = painter.clone();
+                    faded.set_opacity(a);
+                    crate::brand::witsberry_mark(&faded, mr, ink, p.bg);
+                }
+                x += wsize * 1.27;
+                painter.galley(egui::pos2(x, fy - wg.size().y / 2.0 + 1.0), wg, p.text);
+            });
+        if skip {
+            self.splash = Some(Instant::now() - std::time::Duration::from_secs_f32(PLAY));
+        }
+        ctx.request_repaint();
+    }
+
     fn sidebar(&mut self, ui: &mut Ui) {
         let p = pal(ui.ctx());
         ui.add_space(18.0);
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
-            ui.painter().circle_stroke(r.center(), 8.0, Stroke::new(2.0, p.text));
-            ui.painter().line_segment([r.center(), r.center() + vec2(0.0, -5.0)], Stroke::new(2.0, p.text));
-            let running = self.data.running().map(|e| e.kind);
-            if running.is_some() {
-                ui.painter().circle_filled(r.right_top() + vec2(-1.0, 1.0), 3.5, if running == Some(Kind::Work) { p.rec } else { p.brk });
+            ui.add_space(4.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(132.0, 28.0), egui::Sense::click());
+            let m = egui::Rect::from_min_size(r.min, vec2(28.0, 28.0));
+            crate::brand::mark(ui.painter(), m, 1.0, 1.0);
+            crate::brand::wordmark(ui.painter(), egui::pos2(m.right() + 9.0, m.center().y), 16.5, p.text, 1.0);
+            if let Some(k) = self.data.running().map(|e| e.kind) {
+                let c = if k == Kind::Work { p.rec } else { p.brk };
+                let pulse = 0.55 + 0.45 * ((ui.input(|i| i.time) * 2.2).sin() as f32 * 0.5 + 0.5);
+                ui.painter().circle_filled(m.right_top() + vec2(-1.0, 1.0), 5.0, p.panel);
+                ui.painter().circle_filled(m.right_top() + vec2(-1.0, 1.0), 3.5, c.gamma_multiply(pulse));
             }
-            ui.label(RichText::new("mrtimer").font(theme::fb(16.0)).color(p.text));
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("About Mr.Timer").clicked() {
+                self.view = View::About;
+            }
         });
-        ui.add_space(22.0);
+        ui.add_space(24.0);
         for (v, label, key) in View::ALL {
             let sel = self.view == v;
-            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), egui::Sense::click());
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             if sel {
-                ui.painter().rect_filled(r, CornerRadius::same(7), p.raised);
+                ui.painter().rect_filled(r, CornerRadius::same(8), theme::tint(p.accent, p.panel, 0.13));
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(egui::pos2(r.left() + 1.5, r.center().y), vec2(3.0, 16.0)),
+                    CornerRadius::same(2),
+                    p.accent,
+                );
             } else if resp.hovered() {
-                ui.painter().rect_filled(r, CornerRadius::same(7), p.hover.gamma_multiply(0.6));
+                ui.painter().rect_filled(r, CornerRadius::same(8), p.hover.gamma_multiply(0.6));
             }
             ui.painter().text(
-                r.left_center() + vec2(12.0, 0.0),
+                r.left_center() + vec2(14.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 label,
                 if sel { theme::fm(13.5) } else { theme::f(13.5) },
@@ -921,7 +1082,7 @@ impl App {
                 ui.label(RichText::new(timefmt::hm(st.work)).font(theme::mono(22.0)).color(p.text));
                 if target > 0 {
                     let rr = ui.allocate_exact_size(vec2(ui.available_width() - 12.0, 4.0), egui::Sense::hover()).0;
-                    w::rounded_bar(ui, rr, st.work as f32 / target as f32, p.text, p.line);
+                    w::rounded_bar(ui, rr, st.work as f32 / target as f32, if st.work >= target { p.good } else { p.accent }, p.line);
                     ui.add_space(2.0);
                     let left = target - st.work;
                     w::muted(
@@ -934,6 +1095,22 @@ impl App {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(14.0);
+            if let Some(rel) = &self.update {
+                let txt = if self.update_installed { "Restart to update".to_owned() } else { format!("Update {} available", rel.version) };
+                let r = ui.add(egui::Label::new(RichText::new(txt).font(theme::fm(12.5)).color(p.good)).sense(egui::Sense::click()));
+                if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.view = View::Settings;
+                }
+                ui.add_space(6.0);
+            }
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                let about = ui.add(egui::Label::new(RichText::new("About").font(theme::f(12.0)).color(if self.view == View::About { p.text } else { p.faint })).sense(egui::Sense::click()));
+                if about.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.view = View::About;
+                }
+            });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(6.0);
                 if w::icon_button(ui, Icon::Compact, "Compact mode (Ctrl+M)").clicked() {
@@ -1066,7 +1243,7 @@ impl App {
                     if w::icon_button(ui, Icon::Left, "Previous day").clicked() {
                         ed.date -= Duration::days(1);
                     }
-                    ui.label(RichText::new(ed.date.format("%a %-d %b %Y").to_string()).font(theme::fm(13.5)));
+                    w::date_picker(ui, "entry-date", &mut ed.date, self.data.prefs.week_starts_monday, if ed.running { Some(model::today()) } else { None });
                     if w::icon_button(ui, Icon::Right, "Next day").clicked() {
                         ed.date += Duration::days(1);
                     }
@@ -1074,21 +1251,33 @@ impl App {
                 ui.end_row();
                 w::muted(ui, "Time");
                 ui.horizontal(|ui| {
-                    w::field(ui, &mut ed.start, "9:00", 90.0);
+                    let rs = w::field(ui, &mut ed.start, "9:00", 80.0);
                     w::muted(ui, "→");
+                    let mut times_changed = rs.changed();
                     if ed.running {
                         ui.label(RichText::new("running").color(p.rec));
                     } else {
-                        w::field(ui, &mut ed.end, "17:30", 90.0);
+                        times_changed |= w::field(ui, &mut ed.end, "17:30", 80.0).changed();
                     }
                     let s = timefmt::parse_time(&ed.start);
-                    let e = timefmt::parse_time(&ed.end);
-                    if let (Some(s), Some(e), false) = (s, e, ed.running) {
-                        let mut d = (e - s).num_seconds();
-                        if d < 0 {
-                            d += 86400;
-                        }
-                        w::muted(ui, timefmt::human(d));
+                    if !ed.running {
+                        // Duration: typing it moves the end; typing times updates it.
+                        let e = timefmt::parse_time(&ed.end);
+                        if let (Some(s), Some(e)) = (s, e)
+                            && times_changed {
+                                let mut d = (e - s).num_seconds();
+                                if d < 0 {
+                                    d += 86400;
+                                }
+                                ed.dur = timefmt::hm(d);
+                            }
+                        ui.add_space(6.0);
+                        let rd = w::field(ui, &mut ed.dur, "1:30", 70.0).on_hover_text("Duration: 1:30, 1h30, 90m or 1.5");
+                        if rd.changed()
+                            && let (Some(s), Some(d)) = (s, timefmt::parse_duration(&ed.dur)) {
+                                let end = s + Duration::seconds(d);
+                                ed.end = self.fmt_time(end);
+                            }
                     }
                 });
                 ui.end_row();
@@ -1118,7 +1307,7 @@ impl App {
                     if w::button(ui, w::Kind::Ghost, None, "Cancel").clicked() {
                         close = true;
                     }
-                    w::muted(ui, "Times accept 930, 9:30, 2pm");
+                    w::muted(ui, "Times: 930, 9:30, 2pm · Duration: 1h30, 90m");
                 });
             });
         });
@@ -1396,9 +1585,43 @@ fn spawn_watchdog(alive: Arc<AtomicI64>, tx: Sender<i64>, ctx: egui::Context) {
 }
 
 impl eframe::App for App {
+    /// Runs before every frame and also while the window is hidden in the
+    /// tray, so timers, sync, tray menu and lock automation keep working.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_background(ctx);
+        self.poll_tray(ctx);
+        self.poll_activity();
+        self.poll_updates();
+        self.update_tray();
+        self.persist(false);
+        #[cfg(debug_assertions)]
+        self.shots_tick(ctx);
+        if self.usage_dirty && self.last_usage_save.elapsed().as_secs() > 60 {
+            self.usage.save();
+            self.usage_dirty = false;
+            self.last_usage_save = Instant::now();
+        }
+        let hidden = self.hidden || ctx.input(|i| i.viewport().visible() == Some(false));
+        if hidden {
+            // Keep the tray clock and background work ticking.
+            let secs = if self.data.running().is_some() { 15 } else { 60 };
+            ctx.request_repaint_after(std::time::Duration::from_secs(secs));
+        }
+        // Closing the window: hide to tray unless quitting for real.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.tray.is_some() && self.settings.close_to_tray {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if wayland() {
+                // Wayland has no way to hide a window; minimise it instead.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.hidden = true;
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_background(&ctx);
         self.shortcuts(&ctx);
         let p = pal(&ctx);
 
@@ -1422,17 +1645,17 @@ impl eframe::App for App {
                         View::Projects => self.view_projects(ui),
                         View::Calendar => self.view_calendar(ui),
                         View::Reports => self.view_reports(ui),
+                        View::Apps => self.view_apps(ui),
                         View::Settings => self.view_settings(ui),
+                        View::About => self.view_about(ui),
                     }
                 });
         }
+        self.splash_ui(&ctx);
 
         self.entry_modal(&ctx);
         self.project_modal(&ctx);
         self.toast_ui(&ctx);
-        self.persist(false);
-        #[cfg(debug_assertions)]
-        self.shots_tick(&ctx);
 
         // Tick once a second while a timer runs; otherwise stay idle.
         if self.data.running().is_some() {
@@ -1449,14 +1672,199 @@ impl eframe::App for App {
     }
 }
 
+pub enum UpdMsg {
+    Checked(Result<Option<crate::updates::Release>, String>, bool),
+    Installed(Result<(), String>),
+}
+
+impl App {
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        use crate::tray::TrayCmd;
+        while let Ok(cmd) = self.tray_rx.try_recv() {
+            match cmd {
+                TrayCmd::Show => self.show_window(ctx),
+                TrayCmd::Toggle => self.toggle(),
+                TrayCmd::Break => self.start_break(),
+                TrayCmd::Start(p) => {
+                    self.settings.last_project = p;
+                    self.touch_settings();
+                    self.start_work();
+                }
+                TrayCmd::Quit => {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    pub fn show_window(&mut self, ctx: &egui::Context) {
+        // Make sure the next frame comes promptly even if we were idling.
+        ctx.request_repaint();
+        if self.compact {
+            self.set_compact(ctx, false);
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.hidden = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn update_tray(&mut self) {
+        use crate::tray::{Mode, TrayState};
+        if self.tray.is_none() {
+            return;
+        }
+        let now = now_s();
+        let (mode, label, elapsed) = match self.data.running() {
+            Some(e) if e.kind == Kind::Work => (
+                Mode::Work,
+                self.data.project(&e.project).map(|p| p.name.clone()).unwrap_or_else(|| "Working".into()),
+                timefmt::hm(e.secs(now)),
+            ),
+            Some(e) => (Mode::Break, "Break".into(), timefmt::hm(e.secs(now))),
+            None => (Mode::Idle, String::new(), String::new()),
+        };
+        // Most recently used projects first.
+        let mut recent: Vec<(Id, String)> = Vec::new();
+        for e in self.data.entries.iter().rev().filter(|e| !e.deleted && e.kind == Kind::Work) {
+            if let Some(p) = self.data.project(&e.project)
+                && !p.archived && !recent.iter().any(|(id, _)| *id == p.id) {
+                    recent.push((p.id.clone(), p.name.clone()));
+                }
+            if recent.len() >= 8 {
+                break;
+            }
+        }
+        let st = TrayState { mode, label, elapsed, projects: recent };
+        if self.tray_last.as_ref() != Some(&st) {
+            if let Some(t) = &mut self.tray {
+                t.update(&st);
+            }
+            self.tray_last = Some(st);
+        }
+    }
+
+    fn poll_activity(&mut self) {
+        use crate::activity::Event;
+        use crate::store::LockAction;
+        let f = &self.act_flags;
+        f.track_apps.store(self.settings.track_apps, Ordering::Relaxed);
+        f.only_while_running.store(self.settings.apps_only_while_running, Ordering::Relaxed);
+        f.running.store(self.data.running().map(|e| e.kind) == Some(Kind::Work), Ordering::Relaxed);
+        f.watch_lock.store(self.settings.lock_action != LockAction::Nothing, Ordering::Relaxed);
+        while let Ok(ev) = self.act_rx.try_recv() {
+            match ev {
+                Event::App(name) => {
+                    self.usage.add(model::today(), &name, crate::activity::TICK_SECS);
+                    self.usage_dirty = true;
+                }
+                Event::Locked(at) => {
+                    let Some(e) = self.data.running().cloned() else { continue };
+                    if e.kind != Kind::Work {
+                        continue;
+                    }
+                    match self.settings.lock_action {
+                        LockAction::Stop => {
+                            self.data.stop(at);
+                            self.touch();
+                        }
+                        LockAction::Break => {
+                            self.lock_resume = Some((e.project.clone(), e.note.clone()));
+                            self.data.start(Kind::Break, None, String::new(), at);
+                            self.touch();
+                        }
+                        LockAction::Nothing => {}
+                    }
+                }
+                Event::Unlocked(at) => {
+                    if let Some((project, note)) = self.lock_resume.take()
+                        && self.data.running().map(|e| e.kind) == Some(Kind::Break) {
+                            self.data.start(Kind::Work, project, note, at);
+                            self.touch();
+                        }
+                }
+            }
+        }
+    }
+
+    pub fn check_updates(&mut self, ctx: &egui::Context, manual: bool) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.settings.last_update_check = now_s();
+        self.touch_settings();
+        let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(UpdMsg::Checked(crate::updates::check(), manual));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn install_update(&mut self, ctx: &egui::Context) {
+        let Some(rel) = self.update.clone() else { return };
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        let (tx, ctx) = (self.upd_tx.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(UpdMsg::Installed(crate::updates::install(&rel)));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn restart_now(&mut self, ctx: &egui::Context) {
+        self.persist(true);
+        crate::updates::restart();
+        self.quitting = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    fn poll_updates(&mut self) {
+        while let Ok(m) = self.upd_rx.try_recv() {
+            self.update_busy = false;
+            match m {
+                UpdMsg::Checked(Ok(Some(r)), _) => {
+                    self.notify(format!("Mr.Timer {} is available", r.version));
+                    self.update = Some(r);
+                }
+                UpdMsg::Checked(Ok(None), manual) => {
+                    if manual {
+                        self.notify("You're on the latest version");
+                    }
+                }
+                UpdMsg::Checked(Err(e), manual) => {
+                    if manual {
+                        self.notify_err(format!("Update check failed: {e}"));
+                    }
+                }
+                UpdMsg::Installed(Ok(())) => {
+                    self.update_installed = true;
+                    self.notify("Update installed. Restart to use it.");
+                }
+                UpdMsg::Installed(Err(e)) => self.notify_err(format!("Update failed: {e}")),
+            }
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 impl App {
     fn shots_tick(&mut self, ctx: &egui::Context) {
         let Some(st) = &mut self.shots else { return };
         ctx.request_repaint();
         if st.pending.load(Ordering::SeqCst) {
-            return;
+            // Compositors sometimes drop a screenshot request; don't hang.
+            st.waited += 1;
+            if st.waited < 300 {
+                return;
+            }
+            eprintln!("shots: screenshot timed out, skipping");
+            st.pending.store(false, Ordering::SeqCst);
         }
+        st.waited = 0;
         st.frames += 1;
         if st.frames < 12 {
             return;
@@ -1464,10 +1872,16 @@ impl App {
         st.frames = 0;
         let step = st.step;
         st.step += 1;
-        let names = ["day", "week", "projects", "project", "calendar", "reports", "settings", "light", "compact"];
+        let names: Vec<&str> = std::env::var("MRTIMER_SHOTS_ONLY")
+            .map(|s| s.split(',').map(|x| &*Box::leak(x.to_owned().into_boxed_str())).collect())
+            .unwrap_or_else(|_| vec!["splash", "day", "week", "projects", "project", "calendar", "reports", "apps", "settings", "about", "entry", "light", "compact", "hide", "show"]);
         if step >= names.len() * 2 {
+            self.quitting = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
+        }
+        if step % 2 == 1 && names[step / 2] == "hide" {
+            return; // nothing to capture while hidden
         }
         if step % 2 == 0 {
             // configure
@@ -1485,7 +1899,24 @@ impl App {
                     self.report_range = crate::views::Range::ThisMonth
                 }
                 "settings" => self.view = View::Settings,
+                "apps" => self.view = View::Apps,
+                "about" => self.view = View::About,
+                "splash" => self.splash = Some(Instant::now() - std::time::Duration::from_millis(1150)),
+                "entry" => {
+                    self.view = View::Day;
+                    self.open_new_entry(self.day, None, None);
+                }
+                "hide" => {
+                    self.edit = None;
+                    eprintln!("shots: requesting close (expect hide to tray)");
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                "show" => {
+                    eprintln!("shots: show from tray");
+                    self.show_window(ctx);
+                }
                 "light" => {
+                    self.edit = None;
                     self.view = View::Day;
                     theme::apply(ctx, false)
                 }
@@ -1515,6 +1946,9 @@ impl App {
 
 impl Drop for App {
     fn drop(&mut self) {
+        if self.usage_dirty {
+            self.usage.save();
+        }
         if self.settings.stop_on_quit && self.data.running().is_some() {
             self.data.stop(now_s());
             self.dirty = true;
@@ -1539,4 +1973,15 @@ impl Drop for App {
             }
         }
     }
+}
+
+/// Running as a native Wayland client (eframe prefers Wayland when present).
+fn wayland() -> bool {
+    cfg!(target_os = "linux") && !X11_FORCED.load(Ordering::Relaxed) && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+static X11_FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_wayland() -> bool {
+    wayland()
 }

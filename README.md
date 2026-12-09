@@ -1,4 +1,8 @@
-# mrtimer
+<p align="center"><img src="assets/brand/mrtimer-logo-on-light.svg" alt="Mr.Timer" height="56"></p>
+
+# Mr.Timer
+
+*Time, kept honestly.* Made by [Witsberry](https://witsberry.com).
 
 A fast, local-first time tracker. One small native binary for Linux, Windows and macOS.
 Your data lives in a JSON file on your machine, and optionally syncs through **your own** Google Drive.
@@ -9,19 +13,27 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
 - **Today**: zoomed day timeline, worked / break / target / balance / earned, entry list.
   Gaps between entries are shown as "untracked" rows: click one to fill it.
 - **Timesheet**: project × day grid with stacked daily bars against your target, totals and balance.
+  Click an empty cell to log time for that project and day.
+- **Log time after the fact**: add entries on any past day with a calendar picker, start/end times or just a
+  duration (`1h30`, `90m`, `1.5`). Drag across the day timeline to fill a gap.
 - **Projects**: color, client, hourly rate, archive. Open / paid amounts per project, per-entry paid toggle,
   "mark month paid".
 - **Calendar**: leave, half-day leave, sick days and public holidays. Vacation allowance and days left.
   Public holidays import by country code.
 - **Reports**: this/last week, this/last month, year, all time. Per-project breakdown.
-  Export CSV or print a clean timesheet to PDF.
+  Export CSV or Excel (.xlsx), or print a clean timesheet to PDF.
 - **Forgotten timers**: detects system sleep and app closed while running, and long sessions.
   Offers to stop at the moment you left, or stop and restart now.
 - **Compact mode** (`Ctrl+M`): a small always-on-top timer widget.
 - **CSV import / export**: reads mrtimer, Toggl, Clockify and Harvest style columns; duplicates skipped.
 - **Command line**: `mrtimer start <project> -m <note>`, `stop`, `break`, `toggle`, `status`, `today`,
   `export`, `import`. Bind them to global hotkeys; a running window picks up changes within seconds.
-- **Automation**: start the timer when the app opens, stop it when the app quits.
+- **Automation**: start the timer when the app opens, stop it when the app quits, start a break or stop
+  when the screen locks (break resumes work on unlock).
+- **Menu bar / tray**: elapsed time, start/stop, break and recent projects. Closing the window keeps it running.
+- **App usage** (opt-in): which apps were in front while you worked, stored locally only.
+  X11, Windows, macOS, Sway, Hyprland, and GNOME with the *Focused Window D-Bus* extension.
+- **Automatic updates** from GitHub Releases, checked against a SHA-256 before the binary is swapped.
 - Dark and light themes, 12/24-hour clock, interface scaling.
 
 ## Keyboard
@@ -34,7 +46,7 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
 | `Ctrl+N` | add entry |
 | `Ctrl+Enter` | start / stop from anywhere |
 | `Ctrl+M` | compact mode |
-| `1`–`6` | switch screen |
+| `1`–`7` | switch screen |
 | `←` `→` `T` | previous / next / today |
 
 ## Google Drive sync
@@ -51,6 +63,31 @@ One-time setup, because the app talks to Google with credentials you own:
 
 Repeat step 4 on every device with the same client ID. Sync runs on launch, after changes, every 10 minutes and on quit.
 
+## Linux on Wayland
+
+Wayland doesn't let an app hide or raise its own window, so closing to the tray minimises the window instead,
+and the tray can't bring it back (use the dock). Turn on **Settings → Automation → Run through XWayland**
+to get full hide/show from the tray.
+
+`mrtimer doctor` prints what can be detected on your system (active app, screen lock, sync).
+
+## Brand
+
+`assets/brand/` holds the Mr.Timer mark (app icon, macOS variant, mono, glyph), the logo and wordmark for dark
+and light backgrounds, tray icons, PNG sizes, `mrtimer.ico` and `mrtimer.icns`. Text is converted to outlines,
+so the SVGs render the same everywhere. All of it is generated from one geometry:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install fonttools cairosvg pillow
+.venv/bin/python tools/brand.py
+```
+
+## Releases
+
+Push a tag like `v0.2.0`: CI builds all four targets and publishes a GitHub release with
+`mrtimer-<target>[.exe]` and `.sha256` files. Set `repository` in `Cargo.toml` to that GitHub repo to turn on
+update checks in the app.
+
 ## Build
 
 ```sh
@@ -66,4 +103,5 @@ Data folder: `~/.local/share/mrtimer` (Linux), `%APPDATA%\mrtimer` (Windows),
 
 ## License
 
-MIT. Geist fonts © Vercel, SIL Open Font License (`assets/fonts/OFL.txt`).
+MIT. © Witsberry Ltd. Geist fonts © Vercel and Archivo © Omnibus-Type, SIL Open Font License
+(`assets/fonts/OFL.txt`, `assets/fonts/OFL-Archivo.txt`).
