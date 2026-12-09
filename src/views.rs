@@ -1203,6 +1203,50 @@ impl App {
         });
     }
 
+    /// Saves everything as a `.mrtimer` backup file.
+    pub fn export_backup(&mut self) {
+        let name = crate::store::backup_name(model::today());
+        let Some(path) = rfd::FileDialog::new().set_file_name(&name).add_filter("Mr.Timer backup", &["mrtimer"]).save_file() else { return };
+        let path = if path.extension().is_some_and(|x| x == "mrtimer") { path } else { path.with_extension("mrtimer") };
+        match crate::db::write_backup(&self.data, &path) {
+            Ok(()) => self.notify(format!("Backup saved: {}", path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default())),
+            Err(e) => self.notify_err(format!("Backup failed: {e}")),
+        }
+    }
+
+    /// Merges a `.mrtimer` backup into the current data. Nothing is lost:
+    /// for records in both, the most recently edited version wins.
+    pub fn import_backup(&mut self, path: Option<std::path::PathBuf>) {
+        let path = match path {
+            Some(p) => p,
+            None => {
+                let mut dlg = rfd::FileDialog::new().add_filter("Mr.Timer backup", &["mrtimer"]);
+                if crate::store::backup_dir().is_dir() {
+                    dlg = dlg.set_directory(crate::store::backup_dir());
+                }
+                let Some(p) = dlg.pick_file() else { return };
+                p
+            }
+        };
+        match crate::db::read_backup(&path) {
+            Ok(b) => {
+                let before = self.data.live_entries().count();
+                let projects_before = self.data.live_projects().count();
+                self.data.merge(&b);
+                self.data.normalize();
+                self.touch();
+                let added = self.data.live_entries().count().saturating_sub(before);
+                let new_p = self.data.live_projects().count().saturating_sub(projects_before);
+                let mut msg = format!("Restored backup: {added} new entries");
+                if new_p > 0 {
+                    msg += &format!(", {new_p} new projects");
+                }
+                self.notify(msg);
+            }
+            Err(e) => self.notify_err(format!("Could not restore: {e}")),
+        }
+    }
+
     pub fn import_csv(&mut self) {
         let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).pick_file() else { return };
         match crate::csvio::import(&mut self.data, &path) {
@@ -1434,6 +1478,33 @@ impl App {
             }
 
             // Data
+            settings_group(ui, "Backups", |ui| {
+                ui.horizontal(|ui| {
+                    if w::button(ui, w::Kind::Subtle, None, "Export backup…").on_hover_text("Everything in one .mrtimer file").clicked() {
+                        self.export_backup();
+                    }
+                    if w::button(ui, w::Kind::Subtle, None, "Restore backup…").on_hover_text("Merge a .mrtimer file into your data").clicked() {
+                        self.import_backup(None);
+                    }
+                    if w::button(ui, w::Kind::Ghost, None, "Open backups folder").clicked() {
+                        let d = crate::store::backup_dir();
+                        let _ = std::fs::create_dir_all(&d);
+                        let _ = open::that_detached(d);
+                    }
+                });
+                ui.add_space(6.0);
+                w::muted(
+                    ui,
+                    "A .mrtimer file holds all projects, entries, absences and preferences. Restoring merges it in: \
+                     nothing you have is deleted, and where both copies have a record the latest edit wins. \
+                     A backup is taken automatically each day the app opens or closes (last 14 kept here).",
+                );
+                if self.drive_connected() {
+                    ui.add_space(4.0);
+                    w::muted(ui, "With Drive sync on, a daily backup is also kept in Drive under Mr.Timer/Backups (last 30).");
+                }
+            });
+
             settings_group(ui, "Data", |ui| {
                 ui.horizontal(|ui| {
                     if w::button(ui, w::Kind::Subtle, None, "Import CSV…").clicked() {
@@ -1514,8 +1585,10 @@ impl App {
             } else {
                 w::muted(
                     ui,
-                    "Sync keeps one data file in your own Google Drive, in a hidden app folder that only mrtimer can read. \
-                     Every device that connects to the same Google account shares the same timesheet.",
+                    "Sync keeps a Mr.Timer folder in your own Google Drive: Mr.Timer.mrtimer, which every device \
+                     signed in to the same account merges with, and a daily backup in Backups (last 30). Mr.Timer can only \
+                     see files it created there, never your other documents. It syncs when the app opens, after changes, \
+                     every 10 minutes and when it closes.",
                 );
                 ui.add_space(10.0);
                 ui.label(RichText::new("One-time setup").font(theme::fm(13.5)));

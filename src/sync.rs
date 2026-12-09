@@ -1,8 +1,13 @@
-//! Google Drive sync. Uses the hidden per-app `appDataFolder` (scope
-//! `drive.appdata`): mrtimer can only see its own file, never the user's docs.
+//! Google Drive sync and backups.
+//!
+//! Scope `drive.file`: Mr.Timer sees only files it created, never the user's
+//! other documents. In the user's Drive it keeps a "Mr.Timer" folder with
+//! `Mr.Timer.mrtimer`, the copy every device syncs with, and `Backups/` with
+//! one `.mrtimer` per day (last 30). `drive.appdata` is kept only to bring in
+//! the JSON sync file older versions used.
 //!
 //! Flow: OAuth 2.0 for installed apps with PKCE and a loopback redirect.
-//! Sync = download remote JSON, merge record-by-record, upload result.
+//! Sync = download remote `.mrtimer`, merge record by record, upload result.
 //! All network work runs on a worker thread; results come back over a channel.
 
 use crate::model::{Data, now_s};
@@ -17,8 +22,16 @@ use std::time::Duration;
 
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
-const SCOPE: &str = "https://www.googleapis.com/auth/drive.appdata openid email";
-const FILE_NAME: &str = "mrtimer-data.json";
+const SCOPE: &str = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.appdata openid email";
+const FILE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+const LEGACY_NAME: &str = "mrtimer-data.json";
+const FOLDER: &str = "Mr.Timer";
+const BACKUPS: &str = "Backups";
+const SYNC_NAME: &str = "Mr.Timer.mrtimer";
+const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+const MIME: &str = "application/x-mrtimer";
+/// Daily backups kept in Drive.
+const KEEP: usize = 30;
 
 /// Prefix on errors meaning the refresh token is dead and the user must
 /// sign in again. Every other failure (offline, 5xx) keeps the session.
@@ -84,6 +97,8 @@ struct TokenResp {
     refresh_token: Option<String>,
     #[serde(default)]
     id_token: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
 }
 
 fn agent() -> ureq::Agent {
@@ -210,7 +225,13 @@ pub fn connect(mut auth: DriveAuth) -> Result<DriveAuth, String> {
     auth.expires_at = now_s() + t.expires_in - 60;
     auth.refresh_token = t.refresh_token.ok_or("Google did not return a refresh token")?;
     auth.account = t.id_token.as_deref().and_then(email_from_id_token).unwrap_or_default();
+    auth.scope = t.scope.unwrap_or_default();
+    // Folder ids may belong to another account; find them again.
     auth.file_id.clear();
+    auth.folder_id.clear();
+    auth.backups_id.clear();
+    auth.sync_id.clear();
+    auth.backup_day.clear();
     Ok(auth)
 }
 
@@ -244,96 +265,227 @@ fn ensure_token(a: &mut DriveAuth) -> Result<(), String> {
     if let Some(r) = t.refresh_token {
         a.refresh_token = r; // Google may rotate it
     }
+    if let Some(sc) = t.scope {
+        a.scope = sc;
+    }
     Ok(())
 }
 
-fn find_file(a: &DriveAuth) -> Result<Option<String>, String> {
-    let r = agent()
-        .get("https://www.googleapis.com/drive/v3/files")
-        .query("spaces", "appDataFolder")
-        .query("q", format!("name = '{FILE_NAME}' and trashed = false"))
-        .query("fields", "files(id,modifiedTime)")
-        .query("orderBy", "modifiedTime desc")
-        .header("Authorization", format!("Bearer {}", a.access_token))
-        .call()
-        .map_err(|e| e.to_string())?;
-    let v: serde_json::Value = serde_json::from_str(&read_body(r)?).map_err(|e| e.to_string())?;
-    Ok(v["files"].as_array().and_then(|f| f.first()).and_then(|f| f["id"].as_str()).map(str::to_owned))
+fn bearer(a: &DriveAuth) -> String {
+    format!("Bearer {}", a.access_token)
 }
 
-fn download(a: &DriveAuth, id: &str) -> Result<Option<Data>, String> {
+/// Drive errors that mean the token lacks a scope we need: the user signed
+/// in before Mr.Timer asked for `drive.file`.
+fn scope_err(e: String) -> String {
+    let l = e.to_lowercase();
+    if l.contains("insufficient") && l.contains("scope") || l.contains("access_token_scope_insufficient") {
+        format!("{AUTH_EXPIRED}Reconnect Google Drive to let Mr.Timer use its Drive folder")
+    } else {
+        e
+    }
+}
+
+fn q(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+/// Files (id, name) matching a Drive query, newest name first.
+fn list(a: &DriveAuth, query: &str, space: &str) -> Result<Vec<(String, String)>, String> {
+    let r = agent()
+        .get("https://www.googleapis.com/drive/v3/files")
+        .query("spaces", space)
+        .query("q", query)
+        .query("fields", "files(id,name)")
+        .query("orderBy", "name desc")
+        .query("pageSize", "200")
+        .header("Authorization", bearer(a))
+        .call()
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&read_body(r).map_err(scope_err)?).map_err(|e| e.to_string())?;
+    Ok(v["files"]
+        .as_array()
+        .map(|f| f.iter().filter_map(|x| Some((x["id"].as_str()?.to_owned(), x["name"].as_str()?.to_owned()))).collect())
+        .unwrap_or_default())
+}
+
+/// Is this id still a live (not trashed) file we can see?
+fn alive(a: &DriveAuth, id: &str) -> Result<bool, String> {
+    if id.is_empty() {
+        return Ok(false);
+    }
+    let r = agent()
+        .get(format!("https://www.googleapis.com/drive/v3/files/{id}"))
+        .query("fields", "id,trashed")
+        .header("Authorization", bearer(a))
+        .call()
+        .map_err(|e| e.to_string())?;
+    match r.status().as_u16() {
+        404 => Ok(false),
+        _ => {
+            let v: serde_json::Value = serde_json::from_str(&read_body(r).map_err(scope_err)?).map_err(|e| e.to_string())?;
+            Ok(!v["trashed"].as_bool().unwrap_or(false))
+        }
+    }
+}
+
+fn create_folder(a: &DriveAuth, name: &str, parent: Option<&str>) -> Result<String, String> {
+    let mut meta = serde_json::json!({ "name": name, "mimeType": FOLDER_MIME });
+    if let Some(p) = parent {
+        meta["parents"] = serde_json::json!([p]);
+    }
+    let r = agent()
+        .post("https://www.googleapis.com/drive/v3/files")
+        .query("fields", "id")
+        .header("Authorization", bearer(a))
+        .header("Content-Type", "application/json")
+        .send(meta.to_string().as_bytes())
+        .map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&read_body(r).map_err(scope_err)?).map_err(|e| e.to_string())?;
+    v["id"].as_str().map(str::to_owned).ok_or_else(|| "Drive did not return a folder id".into())
+}
+
+/// Finds or creates a folder Mr.Timer made, caching its id in `slot`.
+fn ensure_folder(a: &DriveAuth, slot: &str, name: &str, parent: Option<&str>) -> Result<String, String> {
+    if alive(a, slot)? {
+        return Ok(slot.to_owned());
+    }
+    let mut query = format!("name = '{}' and mimeType = '{FOLDER_MIME}' and trashed = false", q(name));
+    if let Some(p) = parent {
+        query.push_str(&format!(" and '{p}' in parents"));
+    }
+    match list(a, &query, "drive")?.into_iter().next() {
+        Some((id, _)) => Ok(id),
+        None => create_folder(a, name, parent),
+    }
+}
+
+fn download_bytes(a: &DriveAuth, id: &str) -> Result<Option<Vec<u8>>, String> {
     let mut r = agent()
         .get(format!("https://www.googleapis.com/drive/v3/files/{id}"))
         .query("alt", "media")
-        .header("Authorization", format!("Bearer {}", a.access_token))
+        .header("Authorization", bearer(a))
         .call()
         .map_err(|e| e.to_string())?;
-    if r.status().as_u16() == 404 {
+    let status = r.status().as_u16();
+    if status == 404 {
         return Ok(None);
     }
     let mut buf = Vec::new();
-    let status = r.status().as_u16();
     r.body_mut().as_reader().read_to_end(&mut buf).map_err(|e| e.to_string())?;
     if !(200..300).contains(&status) {
-        return Err(format!("HTTP {status} downloading sync file"));
+        return Err(scope_err(format!("HTTP {status} downloading from Drive: {}", String::from_utf8_lossy(&buf).chars().take(200).collect::<String>())));
     }
-    serde_json::from_slice(&buf).map(Some).map_err(|e| format!("Remote file is not valid mrtimer data: {e}"))
+    Ok(Some(buf))
 }
 
-fn upload(a: &DriveAuth, id: Option<&str>, d: &Data) -> Result<String, String> {
-    let json = serde_json::to_string(d).map_err(|e| e.to_string())?;
-    let auth = format!("Bearer {}", a.access_token);
+/// Uploads `bytes`, replacing file `id`'s content, or creating `name` in
+/// `parent`. Returns the file id.
+fn upload_bytes(a: &DriveAuth, id: Option<&str>, name: &str, parent: &str, bytes: &[u8]) -> Result<String, String> {
     let body = match id {
         Some(id) => read_body(
             agent()
                 .patch(format!("https://www.googleapis.com/upload/drive/v3/files/{id}"))
                 .query("uploadType", "media")
-                .header("Authorization", &auth)
-                .header("Content-Type", "application/json")
-                .send(json.as_bytes())
+                .header("Authorization", bearer(a))
+                .header("Content-Type", MIME)
+                .send(bytes)
                 .map_err(|e| e.to_string())?,
-        )?,
+        ),
         None => {
             let boundary = format!("mrtimer{}", random(12).replace(['-', '_'], "x"));
-            let meta = format!(r#"{{"name":"{FILE_NAME}","parents":["appDataFolder"],"mimeType":"application/json"}}"#);
-            let multipart = format!(
-                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n\
-                 --{boundary}\r\nContent-Type: application/json\r\n\r\n{json}\r\n--{boundary}--\r\n"
-            );
+            let meta = serde_json::json!({ "name": name, "parents": [parent], "mimeType": MIME }).to_string();
+            let mut multipart = format!(
+                "--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n{meta}\r\n--{boundary}\r\nContent-Type: {MIME}\r\n\r\n"
+            )
+            .into_bytes();
+            multipart.extend_from_slice(bytes);
+            multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
             read_body(
                 agent()
                     .post("https://www.googleapis.com/upload/drive/v3/files")
                     .query("uploadType", "multipart")
-                    .header("Authorization", &auth)
+                    .header("Authorization", bearer(a))
                     .header("Content-Type", format!("multipart/related; boundary={boundary}"))
-                    .send(multipart.as_bytes())
+                    .send(&multipart[..])
                     .map_err(|e| e.to_string())?,
-            )?
+            )
         }
-    };
+    }
+    .map_err(scope_err)?;
     let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     v["id"].as_str().map(str::to_owned).ok_or_else(|| "Drive did not return a file id".into())
 }
 
-/// Blocking: pull, merge, push. Returns the merged data.
+fn delete(a: &DriveAuth, id: &str) {
+    let _ = agent()
+        .delete(format!("https://www.googleapis.com/drive/v3/files/{id}"))
+        .header("Authorization", bearer(a))
+        .call();
+}
+
+/// The JSON file versions before 0.2 synced through the hidden app folder.
+fn legacy_data(a: &mut DriveAuth) -> Option<Data> {
+    let id = if a.file_id.is_empty() {
+        list(a, &format!("name = '{LEGACY_NAME}' and trashed = false"), "appDataFolder").ok()?.into_iter().next()?.0
+    } else {
+        a.file_id.clone()
+    };
+    let bytes = download_bytes(a, &id).ok()??;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Blocking: pull, merge, push, and keep today's backup in Drive.
+/// Returns the merged data.
 pub fn sync(mut auth: DriveAuth, local: Data) -> Result<(Data, DriveAuth), String> {
     ensure_token(&mut auth)?;
-    let mut id = if auth.file_id.is_empty() { None } else { Some(auth.file_id.clone()) };
-    let mut remote = match &id {
-        Some(i) => download(&auth, i)?,
-        None => None,
-    };
-    if remote.is_none() {
-        id = find_file(&auth)?;
-        if let Some(i) = &id {
-            remote = download(&auth, i)?;
-        }
+    if !auth.scope.is_empty() && !auth.scope.contains(FILE_SCOPE) {
+        return Err(format!("{AUTH_EXPIRED}Reconnect Google Drive to let Mr.Timer use its Drive folder"));
+    }
+    auth.folder_id = ensure_folder(&auth, &auth.folder_id, FOLDER, None)?;
+
+    // Find the shared copy.
+    let mut id = if alive(&auth, &auth.sync_id)? { Some(auth.sync_id.clone()) } else { None };
+    if id.is_none() {
+        id = list(&auth, &format!("name = '{SYNC_NAME}' and '{}' in parents and trashed = false", auth.folder_id), "drive")?
+            .into_iter()
+            .next()
+            .map(|x| x.0);
     }
     let mut merged = local;
-    if let Some(r) = remote {
-        merged.merge(&r);
+    match &id {
+        Some(i) => {
+            if let Some(bytes) = download_bytes(&auth, i)? {
+                let remote = crate::db::backup_from_bytes(&bytes).map_err(|e| format!("{SYNC_NAME} in Drive: {e}"))?;
+                merged.merge(&remote);
+            }
+        }
+        None => {
+            // First sync with this layout: fold in what older versions synced.
+            if let Some(old) = legacy_data(&mut auth) {
+                merged.merge(&old);
+            }
+        }
     }
-    auth.file_id = upload(&auth, id.as_deref(), &merged)?;
+    merged.normalize();
+    let bytes = crate::db::backup_bytes(&merged)?;
+    auth.sync_id = upload_bytes(&auth, id.as_deref(), SYNC_NAME, &auth.folder_id, &bytes)?;
+    auth.file_id.clear();
+
+    // One backup per day in Mr.Timer/Backups, newest 30 kept.
+    let today = crate::model::today();
+    let day = today.format("%Y-%m-%d").to_string();
+    if auth.backup_day != day {
+        auth.backups_id = ensure_folder(&auth, &auth.backups_id, BACKUPS, Some(&auth.folder_id.clone()))?;
+        let name = crate::store::backup_name(today);
+        let existing = list(&auth, &format!("name = '{}' and '{}' in parents and trashed = false", q(&name), auth.backups_id), "drive")?;
+        upload_bytes(&auth, existing.first().map(|x| x.0.as_str()), &name, &auth.backups_id, &bytes)?;
+        let all = list(&auth, &format!("'{}' in parents and trashed = false", auth.backups_id), "drive")?;
+        for (old, _) in all.iter().filter(|x| x.1.ends_with(".mrtimer")).skip(KEEP) {
+            delete(&auth, old);
+        }
+        auth.backup_day = day;
+    }
     Ok((merged, auth))
 }
 

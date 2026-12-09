@@ -59,7 +59,7 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
 - **Floating timer** (`Ctrl+M`, sidebar or tray): a small always-on-top window of its own. It stays on screen when the main window is closed to the tray, remembers where you put it, and takes `Space`, `B` and `Esc`.
 - **CSV import / export**: reads mrtimer, Toggl, Clockify and Harvest style columns; duplicates skipped.
 - **Command line**: `mrtimer start <project> -m <note>`, `stop`, `break`, `toggle`, `status`, `today`,
-  `export`, `import`. Bind them to global hotkeys; a running window picks up changes within seconds.
+  `export`, `import`, `backup`, `restore`. Bind them to global hotkeys; a running window picks up changes within seconds.
 - **Automation**: start the timer when the app opens, stop it when the app quits, start a break or stop
   when the screen locks (break resumes work on unlock).
 - **Menu bar / tray**: elapsed time, start/stop, break and recent projects. Closing the window keeps it running.
@@ -81,10 +81,22 @@ Your data lives in a JSON file on your machine, and optionally syncs through **y
 | `1`–`7` | switch screen |
 | `←` `→` `T` | previous / next / today |
 
-## Google Drive sync
+## Data, backups and Google Drive sync
 
-mrtimer stores one file in Drive's hidden *app data* folder (scope `drive.appdata`): it can't see any of your
-other files. Each device keeps working offline; sync merges record by record (last edit wins, deletions sync too).
+Everything is stored in a local SQLite database (`mrtimer.db`). Data from older versions (`data.json`) is moved in
+automatically on first start.
+
+**`.mrtimer` backup files** hold all projects, entries, absences and preferences in one self-contained SQLite file
+(app usage is never included). Settings → Backups exports and restores them; restoring merges, so nothing you
+have is deleted and the latest edit of each record wins. Double-clicking a `.mrtimer` file, or
+`mrtimer restore FILE.mrtimer`, does the same. A local backup is written each day the app opens or closes, last
+14 kept, in the `backups` folder next to the database.
+
+**Google Drive sync** keeps a `Mr.Timer` folder in your Drive with `Mr.Timer.mrtimer`, the copy every device merges
+with, and `Backups/` with one `.mrtimer` per day (last 30). Scope `drive.file` means Mr.Timer only sees files it created,
+never your other documents. Each device keeps working offline; sync runs when the app opens, after changes, every
+10 minutes and when it closes. Older versions synced through a hidden app folder; that data is merged in on the first
+sync, and you are asked to reconnect once to grant folder access.
 
 One-time setup, because the app talks to Google with credentials you own:
 

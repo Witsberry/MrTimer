@@ -1,6 +1,6 @@
 //! Command line control, for scripts, launchers and global OS hotkeys.
-//! Commands edit the data file directly; a running window notices the file
-//! change and merges it within a couple of seconds.
+//! Commands edit the database directly; a running window notices the change
+//! and merges it within a couple of seconds.
 
 use crate::model::{self, Kind, now_s};
 use crate::{csvio, store, timefmt};
@@ -19,12 +19,23 @@ USAGE
   mrtimer doctor                  show what mrtimer can detect on this system
   mrtimer export FILE.csv|.xlsx   export all entries
   mrtimer import FILE.csv         import entries (duplicates skipped)
+  mrtimer backup [FILE.mrtimer]   save everything to a backup file
+  mrtimer restore FILE.mrtimer    merge a backup in (nothing is deleted)
+  mrtimer FILE.mrtimer            restore a backup, then open the app
 
 Data folder: set MRTIMER_HOME to override.";
 
 /// Returns `None` when no command was given (open the GUI).
 pub fn run(args: &[String]) -> Option<i32> {
     let cmd = args.first()?.as_str();
+    // Double-clicked .mrtimer file: merge it, then open the app as usual.
+    if cmd.to_lowercase().ends_with(".mrtimer") && std::path::Path::new(cmd).is_file() {
+        let code = restore(cmd);
+        if code != 0 {
+            return Some(code);
+        }
+        return None;
+    }
     #[cfg(windows)]
     attach_console();
     let code = match cmd {
@@ -131,9 +142,37 @@ pub fn run(args: &[String]) -> Option<i32> {
             }
             None => fail("import needs a file name"),
         },
+        "backup" => {
+            let f = args.get(1).cloned().unwrap_or_else(|| store::backup_name(model::today()));
+            let path = std::path::Path::new(&f);
+            let path = if path.extension().is_some_and(|x| x == "mrtimer") { path.to_path_buf() } else { path.with_extension("mrtimer") };
+            match crate::db::write_backup(&store::load_data(), &path) {
+                Ok(()) => {
+                    println!("Backup saved to {}", path.display());
+                    0
+                }
+                Err(e) => fail(&e),
+            }
+        }
+        "restore" => match args.get(1) {
+            Some(f) => restore(f),
+            None => fail("restore needs a .mrtimer file"),
+        },
         other => fail(&format!("unknown command '{other}'. Try: mrtimer help")),
     };
     Some(code)
+}
+
+fn restore(f: &str) -> i32 {
+    match crate::db::read_backup(std::path::Path::new(f)) {
+        Ok(b) => edit(|d| {
+            let before = d.live_entries().count();
+            d.merge(&b);
+            d.normalize();
+            Ok(format!("Restored {f}: {} new entries", d.live_entries().count().saturating_sub(before)))
+        }),
+        Err(e) => fail(&e),
+    }
 }
 
 fn fail(msg: &str) -> i32 {

@@ -242,6 +242,8 @@ impl App {
         };
 
         app.mini = app.settings.mini_open;
+        // Daily local backup, taken on open (and again on close).
+        store::auto_backup(&app.data, 14);
         // Timer left running while the app was closed?
         if app.settings.forgotten_enabled
             && let Some(e) = app.data.running() {
@@ -2013,6 +2015,7 @@ impl Drop for App {
         self.settings.last_seen = now_s();
         self.settings_dirty = true;
         self.persist(true);
+        store::auto_backup(&self.data, 14);
         // Last push to Drive, bounded so quitting never hangs.
         if self.drive_connected() && self.settings.auto_sync && self.settings.last_sync < now_s() - 5 {
             let (tx, rx) = channel();
@@ -2021,7 +2024,7 @@ impl Drop for App {
             std::thread::spawn(move || {
                 let _ = tx.send(sync::sync(auth, data));
             });
-            if let Ok(Ok((merged, auth))) = rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            if let Ok(Ok((merged, auth))) = rx.recv_timeout(std::time::Duration::from_secs(8)) {
                 self.data.merge(&merged);
                 self.settings.drive = auth;
                 self.settings.last_sync = now_s();
