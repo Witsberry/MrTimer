@@ -5,6 +5,8 @@ mod activity;
 mod app;
 mod brand;
 mod crash;
+mod invoice;
+mod pdf;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod cli;

@@ -42,7 +42,7 @@ pub const AUTH_EXPIRED: &str = "auth-expired:";
 pub enum Msg {
     Connected(DriveAuth),
     AuthExpired(String),
-    Synced { merged: Data, auth: DriveAuth },
+    Synced { merged: Box<Data>, auth: DriveAuth },
     Failed(String),
     Holidays(Result<Vec<(chrono::NaiveDate, String)>, String>),
 }
@@ -537,7 +537,7 @@ pub fn spawn_connect(auth: DriveAuth, tx: Sender<Msg>, ctx: eframe::egui::Contex
 pub fn spawn_sync(auth: DriveAuth, data: Data, tx: Sender<Msg>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
         let m = match sync(auth, data) {
-            Ok((merged, auth)) => Msg::Synced { merged, auth },
+            Ok((merged, auth)) => Msg::Synced { merged: Box::new(merged), auth },
             Err(e) => match e.strip_prefix(AUTH_EXPIRED) {
                 Some(detail) => Msg::AuthExpired(detail.to_owned()),
                 None => Msg::Failed(e),

@@ -706,6 +706,9 @@ impl App {
                 if w::button(ui, w::Kind::Subtle, Some(Icon::Edit), "Edit").clicked() {
                     self.open_project_editor(Some(id));
                 }
+                if pr.rate > 0.0 && w::button(ui, w::Kind::Subtle, None, "Create invoice").clicked() {
+                    self.open_invoice(id);
+                }
             });
         });
         ui.add_space(18.0);
@@ -1340,6 +1343,97 @@ impl App {
                         self.touch();
                     }
                 });
+            });
+
+            settings_group(ui, "Invoices", |ui| {
+                w::muted(ui, "Printed on the PDF invoices you create from a project page (Create invoice). Synced with your other settings.");
+                ui.add_space(8.0);
+                let mut changed = false;
+                let mut logo_err: Option<String> = None;
+                let inv = &mut self.data.prefs.invoice;
+                egui::Grid::new("inv-prof").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
+                    let ml = |ui: &mut Ui, v: &mut String, hint: &str| {
+                        ui.add(egui::TextEdit::multiline(v).hint_text(hint).desired_rows(2).desired_width(360.0).margin(egui::Margin::symmetric(10, 7))).changed()
+                    };
+                    w::muted(ui, "Business name");
+                    changed |= w::field(ui, &mut inv.business, "Your name or company", 360.0).changed();
+                    ui.end_row();
+                    w::muted(ui, "Address");
+                    changed |= ml(ui, &mut inv.address, "Street, city, country");
+                    ui.end_row();
+                    w::muted(ui, "Email");
+                    changed |= w::field(ui, &mut inv.email, "billing@example.com", 360.0).changed();
+                    ui.end_row();
+                    w::muted(ui, "Phone");
+                    changed |= w::field(ui, &mut inv.phone, "Optional", 360.0).changed();
+                    ui.end_row();
+                    w::muted(ui, "Tax / VAT ID");
+                    changed |= w::field(ui, &mut inv.tax_id, "Optional", 360.0).changed();
+                    ui.end_row();
+                    w::muted(ui, "Payment details");
+                    changed |= ml(ui, &mut inv.payment, "Bank, account number, or how to pay");
+                    ui.end_row();
+                    w::muted(ui, "Footer");
+                    changed |= w::field(ui, &mut inv.footer, "Thank you for your business.", 360.0).changed();
+                    ui.end_row();
+                    w::muted(ui, "Numbering");
+                    ui.horizontal(|ui| {
+                        changed |= w::field(ui, &mut inv.prefix, "INV-", 80.0).changed();
+                        w::muted(ui, "next");
+                        changed |= ui.add(egui::DragValue::new(&mut inv.next_number).range(1..=9_999_999)).changed();
+                        w::muted(ui, format!("→ {}", crate::invoice::next_number(inv)));
+                    });
+                    ui.end_row();
+                    w::muted(ui, "Payment terms");
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(egui::DragValue::new(&mut inv.terms_days).range(0..=365)).changed();
+                        w::muted(ui, "days");
+                    });
+                    ui.end_row();
+                    w::muted(ui, "Tax");
+                    ui.horizontal(|ui| {
+                        changed |= w::field(ui, &mut inv.tax_label, "VAT", 80.0).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut inv.tax_rate).range(0.0..=100.0).speed(0.5).max_decimals(2).suffix("%")).changed();
+                        w::muted(ui, if inv.tax_rate > 0.0 { "added to the subtotal" } else { "no tax line" });
+                    });
+                    ui.end_row();
+                    w::muted(ui, "Logo");
+                    ui.horizontal(|ui| {
+                        if w::button(ui, w::Kind::Subtle, None, if inv.logo.is_empty() { "Choose logo…" } else { "Change logo…" }).clicked()
+                            && let Some(path) = rfd::FileDialog::new().add_filter("Image", &["png", "jpg", "jpeg"]).pick_file()
+                        {
+                            match std::fs::read(&path) {
+                                Ok(b) if b.len() > 1 << 20 => logo_err = Some("That image is over 1 MB. Use a smaller PNG or JPEG.".into()),
+                                Ok(b) if crate::pdf::Image::from_bytes(&b).is_some() => {
+                                    use base64::Engine;
+                                    inv.logo = base64::engine::general_purpose::STANDARD.encode(&b);
+                                    changed = true;
+                                }
+                                Ok(_) => logo_err = Some("Use a PNG or an RGB/grayscale JPEG.".into()),
+                                Err(e) => logo_err = Some(e.to_string()),
+                            }
+                        }
+                        if !inv.logo.is_empty() {
+                            if let Some(img) = crate::invoice::logo_bytes(inv).and_then(|b| crate::pdf::Image::from_bytes(&b)) {
+                                w::muted(ui, format!("{} × {} px", img.w, img.h));
+                            }
+                            if w::button(ui, w::Kind::Ghost, None, "Remove").clicked() {
+                                inv.logo.clear();
+                                changed = true;
+                            }
+                        } else {
+                            w::muted(ui, "PNG or JPEG, up to 1 MB. Without one, the business name is used.");
+                        }
+                    });
+                    ui.end_row();
+                });
+                if changed {
+                    self.data.prefs.updated = model::now_ms();
+                    self.touch();
+                }
+                if let Some(e) = logo_err {
+                    self.notify_err(e);
+                }
             });
 
             settings_group(ui, "Public holidays", |ui| {

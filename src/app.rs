@@ -6,7 +6,7 @@ use crate::sync;
 use crate::theme::{self, pal};
 use crate::timefmt;
 use crate::widgets::{self as w, Icon};
-use chrono::{Duration, NaiveDate, NaiveTime, Timelike};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, Timelike};
 use eframe::egui::{self, Color32, CornerRadius, Key, Modifiers, RichText, Stroke, Ui, vec2};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -72,9 +72,18 @@ pub struct ProjectEdit {
     pub client: String,
     pub rate: f64,
     pub currency: String,
+    /// Client's billing details for invoices.
+    pub bill_to: String,
     pub color: [u8; 3],
     pub archived: bool,
     pub confirm_delete: bool,
+    pub err: String,
+}
+
+/// The "Create invoice" form.
+pub struct InvoiceEdit {
+    pub opts: crate::invoice::Options,
+    pub mark_paid: bool,
     pub err: String,
 }
 
@@ -105,6 +114,7 @@ pub struct App {
     pub next_note: String,
     pub edit: Option<EntryEdit>,
     pub proj_edit: Option<ProjectEdit>,
+    pub inv_edit: Option<InvoiceEdit>,
     pub proj_open: Option<Id>,
     pub show_archived: bool,
     pub report_range: crate::views::Range,
@@ -209,6 +219,7 @@ impl App {
             next_note: String::new(),
             edit: None,
             proj_edit: None,
+            inv_edit: None,
             proj_open: None,
             show_archived: false,
             report_range: crate::views::Range::ThisWeek,
@@ -626,6 +637,7 @@ impl App {
                 client: p.client.clone(),
                 rate: p.rate,
                 currency: p.currency.clone(),
+                bill_to: p.bill_to.clone(),
                 color: p.color,
                 archived: p.archived,
                 confirm_delete: false,
@@ -637,6 +649,7 @@ impl App {
                 client: String::new(),
                 rate: 0.0,
                 currency: String::new(),
+                bill_to: String::new(),
                 color: model::PALETTE[self.data.live_projects().count() % model::PALETTE.len()],
                 archived: false,
                 confirm_delete: false,
@@ -1554,6 +1567,7 @@ impl App {
         let mut close = false;
         let mut save = false;
         let mut delete = false;
+        let mut multiline_focus = false;
         let resp = egui::Modal::new(egui::Id::unique("project-modal")).backdrop_color(Color32::from_black_alpha(140)).show(ctx, |ui| {
             ui.set_width(420.0);
             ui.label(RichText::new(if ed.id.is_some() { "Edit project" } else { "New project" }).font(theme::fb(17.0)));
@@ -1598,6 +1612,17 @@ impl App {
                     }
                 });
                 ui.end_row();
+                w::muted(ui, "Billing details");
+                let bt = ui
+                    .add(
+                        egui::TextEdit::multiline(&mut ed.bill_to)
+                            .hint_text("Client address, email, tax ID (for invoices)")
+                            .desired_rows(3)
+                            .desired_width(280.0)
+                            .margin(egui::Margin::symmetric(10, 7)),
+                    );
+                multiline_focus = bt.has_focus();
+                ui.end_row();
                 w::muted(ui, "Color");
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1635,7 +1660,8 @@ impl App {
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if w::button(ui, w::Kind::Primary, None, "Save").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    // Enter saves, except inside the multi-line billing field.
+                    if w::button(ui, w::Kind::Primary, None, "Save").clicked() || (!multiline_focus && ui.input(|i| i.key_pressed(Key::Enter))) {
                         save = true;
                     }
                     if w::button(ui, w::Kind::Ghost, None, "Cancel").clicked() {
@@ -1677,6 +1703,7 @@ impl App {
                     pr.client = ed.client.trim().to_owned();
                     pr.rate = ed.rate;
                     pr.currency = ed.currency.trim().to_owned();
+                    pr.bill_to = ed.bill_to.trim().to_owned();
                     pr.color = ed.color;
                     pr.archived = ed.archived;
                     pr.updated = model::now_ms();
@@ -1849,6 +1876,7 @@ impl eframe::App for App {
 
         self.entry_modal(&ctx);
         self.project_modal(&ctx);
+        self.invoice_modal(&ctx);
         self.toast_ui(&ctx);
         self.mini_window(&ctx);
 
@@ -2083,6 +2111,17 @@ impl App {
                 "week" => self.view = View::Week,
                 "projects" => self.view = View::Projects,
                 "project" => self.proj_open = self.data.live_projects().next().map(|p| p.id.clone()),
+                "invoice" => {
+                    self.view = View::Projects;
+                    let id = self.data.live_projects().find(|p| p.rate > 0.0).map(|p| p.id.clone());
+                    self.proj_open = id.clone();
+                    if let Some(id) = id {
+                        self.open_invoice(&id);
+                        if let Some(ed) = &mut self.inv_edit {
+                            ed.opts.from = ed.opts.from.with_day(1).unwrap_or(ed.opts.from) - Duration::days(40);
+                        }
+                    }
+                }
                 "calendar" => {
                     self.proj_open = None;
                     self.view = View::Calendar
@@ -2205,3 +2244,188 @@ const CURRENCIES: [(&str, &str); 14] = [
     ("R$", "Brazilian real"),
     ("₦", "Naira"),
 ];
+
+// ---------- invoices ----------
+
+impl App {
+    /// Opens the invoice form for a project. Early in the month it suggests
+    /// last month, later this month.
+    pub fn open_invoice(&mut self, project: &str) {
+        use chrono::Datelike;
+        let today = model::today();
+        let first = today.with_day(1).unwrap_or(today);
+        let (from, to) = if today.day() <= 7 {
+            let last = first.pred_opt().unwrap_or(first);
+            (last.with_day(1).unwrap_or(last), last)
+        } else {
+            (first, today)
+        };
+        let prof = &self.data.prefs.invoice;
+        self.inv_edit = Some(InvoiceEdit {
+            opts: crate::invoice::Options {
+                project: project.to_owned(),
+                from,
+                to,
+                unpaid_only: true,
+                grouping: crate::invoice::Grouping::Day,
+                number: crate::invoice::next_number(prof),
+                issue: today,
+                due: today + Duration::days(prof.terms_days as i64),
+                notes: String::new(),
+            },
+            mark_paid: false,
+            err: String::new(),
+        });
+    }
+
+    fn invoice_modal(&mut self, ctx: &egui::Context) {
+        use crate::invoice::{self, Grouping};
+        use chrono::Datelike;
+        let Some(mut ed) = self.inv_edit.take() else { return };
+        let Some(pr) = self.data.project(&Some(ed.opts.project.clone())).cloned() else { return };
+        let p = pal(ctx);
+        let monday = self.data.prefs.week_starts_monday;
+        let (mut close, mut save, mut to_settings) = (false, false, false);
+        let resp = egui::Modal::new(egui::Id::unique("invoice-modal")).backdrop_color(Color32::from_black_alpha(140)).show(ctx, |ui| {
+            ui.set_width(480.0);
+            ui.label(RichText::new("New invoice").font(theme::fb(17.0)));
+            w::muted(ui, if pr.client.is_empty() { pr.name.clone() } else { format!("{} · {}", pr.name, pr.client) });
+            ui.add_space(14.0);
+            egui::Grid::new("inv-grid").num_columns(2).spacing(vec2(14.0, 10.0)).show(ui, |ui| {
+                w::muted(ui, "Period");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        let today = model::today();
+                        let first = today.with_day(1).unwrap_or(today);
+                        if w::button(ui, w::Kind::Ghost, None, "This month").clicked() {
+                            ed.opts.from = first;
+                            ed.opts.to = today;
+                        }
+                        if w::button(ui, w::Kind::Ghost, None, "Last month").clicked() {
+                            let last = first.pred_opt().unwrap_or(first);
+                            ed.opts.from = last.with_day(1).unwrap_or(last);
+                            ed.opts.to = last;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        w::date_picker(ui, "inv-from", &mut ed.opts.from, monday, None);
+                        w::muted(ui, "to");
+                        w::date_picker(ui, "inv-to", &mut ed.opts.to, monday, None);
+                    });
+                });
+                ui.end_row();
+                w::muted(ui, "Lines");
+                w::segmented(ui, &mut ed.opts.grouping, &[(Grouping::Day, "Per day"), (Grouping::Entry, "Per entry"), (Grouping::Single, "One line")]);
+                ui.end_row();
+                w::muted(ui, "Only unpaid");
+                w::switch(ui, &mut ed.opts.unpaid_only);
+                ui.end_row();
+                w::muted(ui, "Invoice no.");
+                w::field(ui, &mut ed.opts.number, "INV-0001", 160.0);
+                ui.end_row();
+                w::muted(ui, "Issued");
+                w::date_picker(ui, "inv-issue", &mut ed.opts.issue, monday, None);
+                ui.end_row();
+                w::muted(ui, "Due");
+                w::date_picker(ui, "inv-due", &mut ed.opts.due, monday, None);
+                ui.end_row();
+                w::muted(ui, "Notes");
+                ui.add(egui::TextEdit::multiline(&mut ed.opts.notes).hint_text("Optional, printed on the invoice").desired_rows(2).desired_width(300.0).margin(egui::Margin::symmetric(10, 7)));
+                ui.end_row();
+                w::muted(ui, "Mark as paid");
+                ui.horizontal(|ui| {
+                    w::switch(ui, &mut ed.mark_paid);
+                    w::muted(ui, "after saving, for the time on this invoice");
+                });
+                ui.end_row();
+            });
+            if ed.opts.to < ed.opts.from {
+                ed.opts.to = ed.opts.from;
+            }
+            ui.add_space(12.0);
+            let (lines, ids, t) = invoice::lines(&self.data, &ed.opts);
+            let cur = self.data.currency_of(&pr).to_owned();
+            w::card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if lines.is_empty() {
+                    w::muted(ui, "No billable time in this period.");
+                } else {
+                    ui.horizontal(|ui| {
+                        w::muted(ui, format!("{} entries · {:.2} h", ids.len(), t.hours));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(timefmt::money(t.total, &cur)).font(theme::mono(16.0)).color(p.text));
+                            w::muted(ui, "Total");
+                        });
+                    });
+                }
+            });
+            if self.data.prefs.invoice.business.trim().is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Your business name and address are not set.").font(theme::f(12.5)).color(p.warn));
+                    if ui.link("Open invoice settings").clicked() {
+                        to_settings = true;
+                    }
+                });
+            }
+            if !ed.err.is_empty() {
+                ui.add_space(6.0);
+                ui.label(RichText::new(&ed.err).color(p.bad));
+            }
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(!lines.is_empty(), |ui| {
+                        if w::button(ui, w::Kind::Primary, None, "Save PDF…").clicked() {
+                            save = true;
+                        }
+                    });
+                    if w::button(ui, w::Kind::Ghost, None, "Cancel").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        });
+        if resp.should_close() {
+            close = true;
+        }
+        if to_settings {
+            self.view = View::Settings;
+            self.proj_open = None;
+            return;
+        }
+        if save {
+            let name = format!("{} {}.pdf", ed.opts.number.trim(), if pr.client.is_empty() { &pr.name } else { &pr.client });
+            let name: String = name.chars().filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')).collect();
+            if let Some(path) = rfd::FileDialog::new().set_file_name(name).add_filter("PDF", &["pdf"]).save_file() {
+                match invoice::render(&self.data, &ed.opts).and_then(|pdf| std::fs::write(&path, pdf).map_err(|e| e.to_string())) {
+                    Ok(()) => {
+                        let prof = &mut self.data.prefs.invoice;
+                        if ed.opts.number.trim() == invoice::next_number(prof) {
+                            prof.next_number = prof.next_number.max(1) + 1;
+                            self.data.prefs.updated = model::now_ms();
+                        }
+                        if ed.mark_paid {
+                            let (_, ids, _) = invoice::lines(&self.data, &ed.opts);
+                            for id in ids {
+                                if let Some(e) = self.data.entry_mut(&id) {
+                                    e.paid = true;
+                                    e.updated = model::now_ms();
+                                }
+                            }
+                        }
+                        self.touch();
+                        self.notify(format!("Invoice {} saved", ed.opts.number.trim()));
+                        let _ = open::that_detached(&path);
+                        return;
+                    }
+                    Err(e) => ed.err = e,
+                }
+            }
+        }
+        if !close {
+            self.inv_edit = Some(ed);
+        }
+    }
+}
+

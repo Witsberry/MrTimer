@@ -46,6 +46,9 @@ Your data lives in a local SQLite database, with `.mrtimer` backups, and optiona
 - **Projects**: color, client, hourly rate and its own currency (€, £, LKR…), archive. Open / paid amounts per
   project, a Paid switch on every entry,
   "mark month paid".
+- **Invoices**: turn a project's time into a PDF invoice to hand to the client. Your business name,
+  address, tax ID, payment details and logo; the client's billing details per project; per-day, per-entry or
+  single-line items; tax; automatic numbering (`INV-0001`…); optionally mark the invoiced time as paid.
 - **Calendar**: leave, half-day leave, sick days and public holidays. Vacation allowance and days left.
   Public holidays import by country code.
 - **Reports**: this/last week, this/last month, year, all time. Per-project breakdown.
