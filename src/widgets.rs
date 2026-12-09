@@ -315,6 +315,30 @@ pub fn list_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
+/// A soft accent disc with an icon, the lead of an empty state.
+pub fn icon_disc(ui: &mut Ui, icon: Icon) {
+    let p = pal(ui.ctx());
+    let (r, _) = ui.allocate_exact_size(vec2(52.0, 52.0), Sense::hover());
+    ui.painter().circle_filled(r.center(), 26.0, p.accent_soft);
+    paint_icon(ui.painter(), Rect::from_center_size(r.center(), vec2(22.0, 22.0)), icon, p.accent);
+}
+
+/// A card saying there is nothing here yet, and what to do about it.
+pub fn empty_state(ui: &mut Ui, icon: Icon, title: &str, hint: &str) {
+    let p = pal(ui.ctx());
+    list_card(ui, |ui| {
+        ui.add_space(30.0);
+        ui.vertical_centered(|ui| {
+            icon_disc(ui, icon);
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new(title).font(theme::fb(15.0)).color(p.text));
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new(hint).font(theme::f(13.0)).color(p.muted));
+        });
+        ui.add_space(30.0);
+    });
+}
+
 pub fn section_title(ui: &mut Ui, s: &str) {
     let p = pal(ui.ctx());
     ui.label(egui::RichText::new(s.to_uppercase()).font(theme::fb(11.0)).color(p.faint).extra_letter_spacing(1.0));

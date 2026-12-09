@@ -213,8 +213,8 @@ pub fn apply(ctx: &egui::Context, dark: bool) {
         ]
         .into();
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        s.spacing.button_padding = egui::vec2(14.0, 7.0);
-        s.spacing.interact_size = egui::vec2(30.0, 34.0);
+        s.spacing.button_padding = egui::vec2(16.0, 9.0);
+        s.spacing.interact_size = egui::vec2(30.0, 38.0);
         s.spacing.window_margin = Margin::same(22);
         s.spacing.menu_margin = Margin::same(8);
         s.spacing.combo_height = 320.0;

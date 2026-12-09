@@ -63,6 +63,21 @@ fn nav(app: &mut App, ui: &mut Ui, is_current: bool) {
     }
 }
 
+/// Column captions at the top of a table card. Column 0 is left-aligned,
+/// the rest right-aligned to their column's end.
+fn table_header(ui: &mut Ui, width: f32, cols: &[f32], titles: &[&str]) {
+    let p = pal(ui.ctx());
+    let (hr, _) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    let mut x0 = hr.left();
+    for (i, (t, w)) in titles.iter().zip(cols).enumerate() {
+        let (x, align) = if i == 0 { (x0 + 16.0, Align2::LEFT_CENTER) } else { (x0 + w - 12.0, Align2::RIGHT_CENTER) };
+        ui.painter().text(pos2(x, hr.center().y), align, *t, theme::fb(10.5), p.faint);
+        x0 += w;
+    }
+    ui.painter().hline(hr.x_range().shrink(8.0), hr.bottom(), Stroke::new(1.0, p.line));
+    ui.add_space(4.0);
+}
+
 fn pcolor(app: &App, id: &Option<Id>, p: &Pal) -> Color32 {
     app.data.project(id).map(|x| theme::project_color(x.color)).unwrap_or(p.faint)
 }
@@ -129,9 +144,12 @@ impl App {
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if entries.is_empty() {
-                ui.add_space(30.0);
+                w::list_card(ui, |ui| {
+                ui.add_space(26.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("Nothing tracked yet").font(theme::fm(15.0)).color(p.muted));
+                    w::icon_disc(ui, Icon::Clock);
+                    ui.add_space(10.0);
+                    ui.label(RichText::new("Nothing tracked yet").font(theme::fb(15.0)).color(p.text));
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         let wdt = 250.0;
@@ -142,6 +160,8 @@ impl App {
                         w::kbd(ui, "Ctrl N");
                         w::muted(ui, "to add time.");
                     });
+                });
+                ui.add_space(26.0);
                 });
                 return;
             }
@@ -281,7 +301,7 @@ impl App {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         let hov = ui.rect_contains_pointer(r);
         if hov {
-            ui.painter().rect_filled(r, CornerRadius::same(8), p.surface);
+            ui.painter().rect_filled(r, CornerRadius::same(12), p.raised);
         }
         let pt = ui.painter().clone();
         let y = r.center().y;
@@ -419,6 +439,8 @@ impl App {
         crate::brand::tiles(ui, &p, &tl);
         ui.add_space(20.0);
 
+        let (goto, log) = w::list_card(ui, |ui| {
+        ui.add_space(10.0);
         // Bars
         let width = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(width, 130.0), Sense::hover());
@@ -435,7 +457,7 @@ impl App {
                 if let Some(v) = cells.get(&(row.clone(), i)) {
                     let hh = *v as f32 / max * hgt;
                     let r = Rect::from_min_max(pos2(cx - bw / 2.0, y - hh), pos2(cx + bw / 2.0, y));
-                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 0.5)), CornerRadius::same(2), pcolor(self, row, &p));
+                    ui.painter().rect_filled(r.shrink2(vec2(0.0, 0.75)), CornerRadius::same(4), pcolor(self, row, &p));
                     y -= hh;
                 }
             }
@@ -459,7 +481,7 @@ impl App {
             let (r, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
             let mut clicked = None;
             if ui.rect_contains_pointer(r) && clickable_days {
-                ui.painter().rect_filled(r, CornerRadius::same(6), p.surface);
+                ui.painter().rect_filled(r, CornerRadius::same(12), p.raised);
             }
             let mut lui = ui.new_child(
                 egui::UiBuilder::new()
@@ -471,7 +493,7 @@ impl App {
                 let cx = if i < 7 { r.left() + label_w + col_w * (i as f32 + 0.5) } else { r.right() - 45.0 };
                 let cr = Rect::from_center_size(pos2(cx, r.center().y), vec2(col_w.min(90.0), row_h));
                 if *today {
-                    ui.painter().rect_filled(cr.shrink2(vec2(6.0, 4.0)), CornerRadius::same(6), p.raised);
+                    ui.painter().rect_filled(cr.shrink2(vec2(6.0, 5.0)), CornerRadius::same(10), p.accent_soft);
                 }
                 ui.painter().text(cr.center(), Align2::CENTER_CENTER, t, if strong { theme::mono(13.5) } else { theme::mono(13.0) }, *c);
                 if i < 7 && clickable_days {
@@ -555,6 +577,8 @@ impl App {
         row_ui(ui, bal_cells, &|ui: &mut Ui| {
             w::muted(ui, "Balance");
         }, false, false);
+        (goto, log)
+        });
         if let Some(d) = goto {
             self.day = d;
             self.view = View::Day;
@@ -619,42 +643,28 @@ impl App {
         list.sort_by(|a, b| a.archived.cmp(&b.archived).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
 
         if list.is_empty() {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No projects yet").font(theme::fm(15.0)).color(p.muted));
-                w::muted(ui, "Create one here, or type a new name in the project picker above.");
-            });
+            w::empty_state(ui, Icon::Folder, "No projects yet", "Create one here, or type a new name in the project picker above.");
             return;
         }
 
-        // Column header
-        let width = ui.available_width();
-        let cols = [width - 470.0, 90.0, 90.0, 140.0, 140.0];
-        let col_x = |i: usize| -> f32 { cols[..i].iter().sum::<f32>() };
-        let (hr, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
-        for (i, t) in ["PROJECT", "MONTH", "TOTAL", "OPEN", "PAID"].iter().enumerate() {
-            let x = hr.left() + col_x(i) + if i == 0 { 16.0 } else { cols[i] - 12.0 };
-            ui.painter().text(
-                pos2(x, hr.center().y),
-                if i == 0 { Align2::LEFT_CENTER } else { Align2::RIGHT_CENTER },
-                *t,
-                theme::fm(11.0),
-                p.faint,
-            );
-        }
-        w::hline(ui);
-
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            w::list_card(ui, |ui| {
+            let width = ui.available_width();
+            let cols = [width - 470.0, 90.0, 90.0, 140.0, 140.0];
+            let col_x = |i: usize| -> f32 { cols[..i].iter().sum::<f32>() };
+            table_header(ui, width, &cols, &["PROJECT", "MONTH", "TOTAL", "OPEN", "PAID"]);
             for pr in &list {
                 let t = totals.get(&Some(pr.id.clone())).copied().unwrap_or_default();
-                let (r, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(width, 60.0), Sense::click());
                 let hov = resp.hovered();
                 if hov {
-                    ui.painter().rect_filled(r, CornerRadius::same(8), p.surface);
+                    ui.painter().rect_filled(r, CornerRadius::same(12), p.raised);
                 }
                 let c = theme::project_color(pr.color);
                 let y = r.center().y;
-                ui.painter().rect_filled(Rect::from_center_size(pos2(r.left() + 20.0, y), vec2(10.0, 10.0)), CornerRadius::same(3), c);
+                // Project badge: a soft disc in the project's colour.
+                ui.painter().circle_filled(pos2(r.left() + 24.0, y), 14.0, theme::tint(c, p.surface, 0.18));
+                ui.painter().circle_filled(pos2(r.left() + 24.0, y), 5.0, c);
                 let name_c = if pr.archived { p.muted } else { p.text };
                 let sub = match (pr.client.is_empty(), pr.rate > 0.0) {
                     (true, false) => String::new(),
@@ -664,10 +674,10 @@ impl App {
                 };
                 let sub = if pr.archived { format!("{sub}{}archived", if sub.is_empty() { "" } else { " · " }) } else { sub };
                 if sub.is_empty() {
-                    ui.painter().text(pos2(r.left() + 38.0, y), Align2::LEFT_CENTER, &pr.name, theme::fm(14.0), name_c);
+                    ui.painter().text(pos2(r.left() + 48.0, y), Align2::LEFT_CENTER, &pr.name, theme::fb(14.0), name_c);
                 } else {
-                    ui.painter().text(pos2(r.left() + 38.0, y - 9.0), Align2::LEFT_CENTER, &pr.name, theme::fm(14.0), name_c);
-                    ui.painter().text(pos2(r.left() + 38.0, y + 10.0), Align2::LEFT_CENTER, sub, theme::f(12.0), p.muted);
+                    ui.painter().text(pos2(r.left() + 48.0, y - 9.0), Align2::LEFT_CENTER, &pr.name, theme::fb(14.0), name_c);
+                    ui.painter().text(pos2(r.left() + 48.0, y + 10.0), Align2::LEFT_CENTER, sub, theme::f(12.0), p.muted);
                 }
                 let vals = [
                     (timefmt::hm(t.1), p.text),
@@ -694,6 +704,8 @@ impl App {
                     self.proj_open = Some(pr.id.clone());
                 }
             }
+            });
+            ui.add_space(24.0);
         });
     }
 
@@ -763,9 +775,10 @@ impl App {
             for (m, list) in groups {
                 let secs: i64 = list.iter().map(|e| e.secs(now)).sum();
                 let open_amt: f64 = list.iter().filter(|e| !e.paid).map(|e| e.secs(now) as f64 / 3600.0 * pr.rate).sum();
-                ui.add_space(8.0);
+                w::list_card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(m.format("%B %Y").to_string()).font(theme::fm(15.0)));
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(m.format("%B %Y").to_string()).font(theme::fx(15.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pr.rate > 0.0 && open_amt > 0.0 && w::button(ui, w::Kind::Subtle, Some(Icon::Check), "Mark month paid").clicked() {
                             // The running entry is still growing: leave it open.
@@ -785,11 +798,14 @@ impl App {
                         }
                     });
                 });
-                w::hline(ui);
+                ui.add_space(4.0);
+                let lr = ui.available_rect_before_wrap();
+                ui.painter().hline(lr.x_range().shrink(8.0), lr.top(), Stroke::new(1.0, p.line));
+                ui.add_space(4.0);
                 for e in &list {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
                     if resp.hovered() {
-                        ui.painter().rect_filled(r, CornerRadius::same(6), p.surface);
+                        ui.painter().rect_filled(r, CornerRadius::same(12), p.raised);
                     }
                     let y = r.center().y;
                     let s = model::to_local(e.start);
@@ -834,8 +850,10 @@ impl App {
                         self.open_edit_entry(&e.id);
                     }
                 }
-                ui.add_space(12.0);
+                });
+                ui.add_space(14.0);
             }
+            ui.add_space(16.0);
         });
     }
 
@@ -903,15 +921,19 @@ impl App {
                 let target = self.data.target_secs(d);
                 let fill = match &absence {
                     Some(ab) => absence_color(ab.kind, &p).gamma_multiply(if ab.half { 0.10 } else { 0.18 }),
-                    None if hov => p.surface,
-                    None if in_month => p.panel,
+                    None if hov => p.raised,
+                    None if in_month => p.surface,
                     None => Color32::TRANSPARENT,
                 };
-                ui.painter().rect_filled(r, CornerRadius::same(8), fill);
+                let dark = ui.visuals().dark_mode;
+                if in_month && absence.is_none() && !dark {
+                    ui.painter().add(theme::card_shadow(&p, dark).as_shape(r, CornerRadius::same(14)));
+                }
+                ui.painter().rect_filled(r, CornerRadius::same(14), fill);
                 if d == today {
-                    ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.5, p.text), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(r, CornerRadius::same(14), Stroke::new(2.0, p.accent), egui::StrokeKind::Inside);
                 } else if hov {
-                    ui.painter().rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, p.line_strong), egui::StrokeKind::Inside);
+                    ui.painter().rect_stroke(r, CornerRadius::same(14), Stroke::new(1.0, p.line_strong), egui::StrokeKind::Inside);
                 }
                 let num_c = if !in_month { p.faint } else if d.weekday().num_days_from_monday() >= 5 { p.muted } else { p.text };
                 ui.painter().text(r.left_top() + vec2(10.0, 9.0), Align2::LEFT_TOP, d.day().to_string(), theme::fm(13.0), num_c);
@@ -1075,19 +1097,23 @@ impl App {
         let max = rows[0].1.max(1) as f32;
         let total = st.work.max(1) as f32;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            w::list_card(ui, |ui| {
             for (id, secs) in rows {
                 let width = ui.available_width();
-                let (r, _) = ui.allocate_exact_size(vec2(width, 42.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+                let r = r.shrink2(vec2(14.0, 0.0));
+                let width = r.width();
                 let (name, c) = match self.data.project(&id) {
                     Some(x) => (x.name.clone(), theme::project_color(x.color)),
                     None => ("No project".to_owned(), p.faint),
                 };
                 let y = r.center().y;
-                ui.painter().text(pos2(r.left(), y), Align2::LEFT_CENTER, &name, theme::f(13.5), p.text);
+                ui.painter().circle_filled(pos2(r.left() + 5.0, y), 5.0, c);
+                ui.painter().text(pos2(r.left() + 20.0, y), Align2::LEFT_CENTER, &name, theme::fm(13.5), p.text);
                 let bx = r.left() + 220.0;
                 let bw = width - 220.0 - 190.0;
                 let bar = Rect::from_min_size(pos2(bx, y - 5.0), vec2(bw, 10.0));
-                w::rounded_bar(ui, bar, secs as f32 / max, c, p.panel);
+                w::rounded_bar(ui, bar, secs as f32 / max, c, p.raised);
                 ui.painter().text(pos2(r.right() - 70.0, y), Align2::RIGHT_CENTER, timefmt::hm(secs), theme::mono(13.5), p.text);
                 ui.painter().text(
                     pos2(r.right(), y),
@@ -1097,6 +1123,8 @@ impl App {
                     p.muted,
                 );
             }
+            });
+            ui.add_space(24.0);
         });
     }
 
@@ -1172,31 +1200,36 @@ impl App {
         ui.add_space(20.0);
         let rows = self.usage.range(d0, d1);
         if rows.is_empty() {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No app usage recorded").font(theme::fm(15.0)).color(p.muted));
-                w::muted(ui, if self.settings.track_apps { "Data appears after a few minutes of work." } else { "Turn on recording to see where your time goes." });
-            });
+            w::empty_state(
+                ui,
+                Icon::Apps,
+                "No app usage recorded",
+                if self.settings.track_apps { "Data appears after a few minutes of work." } else { "Turn on recording to see where your time goes." },
+            );
             return;
         }
         let total: u32 = rows.iter().map(|r| r.1).sum();
         let max = rows[0].1.max(1) as f32;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            w::list_card(ui, |ui| {
             for (i, (name, secs)) in rows.iter().enumerate() {
                 let width = ui.available_width();
-                let (r, _) = ui.allocate_exact_size(vec2(width, 46.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(width, 54.0), Sense::hover());
+                let r = r.shrink2(vec2(10.0, 0.0));
+                let width = r.width();
                 let y = r.center().y;
                 let c = theme::project_color(model::PALETTE[i % model::PALETTE.len()]);
                 let initial: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
                 let badge = Rect::from_center_size(pos2(r.left() + 16.0, y), vec2(30.0, 30.0));
-                ui.painter().rect_filled(badge, CornerRadius::same(8), theme::tint(c, p.surface, 0.22));
+                ui.painter().rect_filled(badge, CornerRadius::same(10), theme::tint(c, p.surface, 0.22));
                 ui.painter().text(badge.center(), Align2::CENTER_CENTER, initial, theme::fb(14.0), c);
                 ui.painter().text(pos2(r.left() + 44.0, y - 9.0), Align2::LEFT_CENTER, name, theme::fm(13.5), p.text);
                 let bar = Rect::from_min_size(pos2(r.left() + 44.0, y + 6.0), vec2(width - 44.0 - 150.0, 6.0));
-                w::rounded_bar(ui, bar, *secs as f32 / max, c, p.panel);
+                w::rounded_bar(ui, bar, *secs as f32 / max, c, p.raised);
                 ui.painter().text(pos2(r.right() - 60.0, y), Align2::RIGHT_CENTER, timefmt::human(*secs as i64), theme::mono(13.0), p.text);
                 ui.painter().text(pos2(r.right(), y), Align2::RIGHT_CENTER, format!("{:.0}%", *secs as f32 / total as f32 * 100.0), theme::mono(12.0), p.muted);
             }
+            });
             ui.add_space(16.0);
             if w::button(ui, w::Kind::Ghost, Some(Icon::Trash), "Clear app history").clicked() {
                 self.usage.clear();
@@ -1780,18 +1813,25 @@ fn settings_group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
 
 fn setting_row(ui: &mut Ui, label: &str, help: &str, add: impl FnOnce(&mut Ui)) {
     let p = pal(ui.ctx());
+    // Label and control share one centre line, at least a control tall.
+    let lw = (ui.available_width() - 260.0).max(120.0);
+    let lh = ui.painter().layout(label.to_owned(), theme::fm(13.5), p.text, lw).size().y
+        + if help.is_empty() { 0.0 } else { 2.0 + ui.painter().layout(help.to_owned(), theme::f(12.0), p.muted, lw).size().y };
+    let h = lh.max(w::CONTROL_H);
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
+        ui.set_min_height(h);
+        ui.allocate_ui_with_layout(vec2(lw, h), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_size(vec2(lw, h));
+            ui.add_space((h - lh) / 2.0);
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.set_max_width(ui.available_width() - 260.0);
-            ui.label(RichText::new(label).color(p.text));
+            ui.add(egui::Label::new(RichText::new(label).font(theme::fm(13.5)).color(p.text)).wrap());
             if !help.is_empty() {
-                ui.label(RichText::new(help).font(theme::f(12.0)).color(p.muted));
+                ui.add(egui::Label::new(RichText::new(help).font(theme::f(12.0)).color(p.muted)).wrap());
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add);
     });
-    ui.add_space(6.0);
+    ui.add_space(4.0);
 }
 
 
