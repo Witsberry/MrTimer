@@ -5,7 +5,8 @@
 
 use flate2::{Compression, write::ZlibEncoder};
 use skrifa::{FontRef, GlyphId, MetadataProvider, instance::{LocationRef, Size}};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::io::Write as _;
 
@@ -14,6 +15,10 @@ pub const H: f32 = 841.89;
 
 pub const REGULAR: &[u8] = include_bytes!("../assets/fonts/Geist-Regular.ttf");
 pub const BOLD: &[u8] = include_bytes!("../assets/fonts/Geist-SemiBold.ttf");
+/// Scripts Geist lacks. Used on screen too (theme.rs) and embedded in a PDF
+/// only when the text needs them.
+pub const SINHALA: &[u8] = include_bytes!("../assets/fonts/NotoSansSinhala-Regular.ttf");
+pub const TAMIL: &[u8] = include_bytes!("../assets/fonts/NotoSansTamil-Regular.ttf");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Face {
@@ -21,31 +26,116 @@ pub enum Face {
     Bold,
 }
 
+/// Font slots: 0 Geist Regular, 1 Geist SemiBold, then the fallbacks.
+const FALLBACKS: [usize; 2] = [2, 3];
+
 struct FontState {
     data: &'static [u8],
+    name: &'static str,
     upem: f32,
-    /// glyph id -> (advance in 1/1000 em, the char it came from)
-    used: BTreeMap<u16, (f32, char)>,
+    shaper: Option<harfrust::Font>,
+    /// glyph id -> (advance in 1/1000 em, the text it stands for)
+    used: BTreeMap<u16, (f32, String)>,
+    /// char -> (glyph id, advance, shown char, present in the font)
+    cache: RefCell<HashMap<char, (u16, f32, char, bool)>>,
 }
 
 impl FontState {
-    fn new(data: &'static [u8]) -> Self {
+    fn new(data: &'static [u8], name: &'static str) -> Self {
         let upem = FontRef::new(data).map(|f| f.metrics(Size::unscaled(), LocationRef::default()).units_per_em as f32).unwrap_or(1000.0);
-        Self { data, upem, used: BTreeMap::new() }
+        Self { data, name, upem, shaper: harfrust::Font::new(data, 0), used: BTreeMap::new(), cache: RefCell::new(HashMap::new()) }
+    }
+
+    fn has(&self, c: char) -> bool {
+        self.lookup(c).3
+    }
+
+    /// Advance of a glyph in font units.
+    fn advance(&self, gid: u32) -> f32 {
+        FontRef::new(self.data)
+            .ok()
+            .and_then(|f| f.glyph_metrics(Size::unscaled(), LocationRef::default()).advance_width(GlyphId::new(gid)))
+            .unwrap_or(self.upem / 2.0)
     }
 
     /// Glyph id, advance, and the character the glyph really shows:
     /// characters the font lacks print (and copy) as '?'.
     fn glyph(&self, c: char) -> (u16, f32, char) {
-        let Ok(f) = FontRef::new(self.data) else { return (0, 500.0, '?') };
+        let (g, a, s, _) = self.lookup(c);
+        (g, a, s)
+    }
+
+    fn lookup(&self, c: char) -> (u16, f32, char, bool) {
+        if let Some(v) = self.cache.borrow().get(&c) {
+            return *v;
+        }
+        let v = self.lookup_uncached(c);
+        self.cache.borrow_mut().insert(c, v);
+        v
+    }
+
+    fn lookup_uncached(&self, c: char) -> (u16, f32, char, bool) {
+        let Ok(f) = FontRef::new(self.data) else { return (0, 500.0, '?', false) };
         let cm = f.charmap();
         let (gid, shown) = match cm.map(c) {
             Some(g) => (g, c),
             None => (cm.map('?').unwrap_or(GlyphId::NOTDEF), '?'),
         };
         let adv = f.glyph_metrics(Size::unscaled(), LocationRef::default()).advance_width(gid).unwrap_or(self.upem / 2.0);
-        (u16::try_from(gid.to_u32()).unwrap_or(0), adv * 1000.0 / self.upem, shown)
+        (u16::try_from(gid.to_u32()).unwrap_or(0), adv * 1000.0 / self.upem, shown, shown == c)
     }
+
+    /// Shapes a run: (glyph id, x advance, x offset, y offset, cluster
+    /// start byte) in font units.
+    fn shape(&self, run: &str) -> Vec<(u32, f32, f32, f32, usize)> {
+        let Some(font) = &self.shaper else { return Vec::new() };
+        let mut buf = harfrust::Buffer::new();
+        buf.push_str(run);
+        buf.guess_segment_properties();
+        let sf = harfrust::ShaperFont::new(font);
+        if harfrust::shape(&sf, &mut buf, harfrust::ShapeOptions::new()).is_err() {
+            return Vec::new();
+        }
+        buf.glyph_infos()
+            .iter()
+            .zip(buf.glyph_positions())
+            .map(|(i, p)| (i.glyph_id, p.x_advance as f32, p.x_offset as f32, p.y_offset as f32, i.cluster as usize))
+            .collect()
+    }
+}
+
+/// Splits text into runs of one font. Geist (the face's own font) is
+/// preferred; a fallback takes characters Geist lacks, and keeps the
+/// marks, joiners and spaces that follow so clusters stay whole.
+fn runs<'a>(fonts: &[FontState], text: &'a str, primary: usize) -> Vec<(usize, &'a str)> {
+    let mut out: Vec<(usize, &'a str)> = Vec::new();
+    let mut start = 0;
+    let mut cur: Option<usize> = None;
+    for (i, c) in text.char_indices() {
+        let pick = if cur.is_some_and(|f| f != primary && fonts[f].has(c)) {
+            cur.unwrap_or(primary)
+        } else if fonts[primary].has(c) {
+            primary
+        } else {
+            FALLBACKS.into_iter().find(|f| fonts[*f].has(c)).unwrap_or(primary)
+        };
+        if cur != Some(pick) {
+            if let Some(f) = cur {
+                out.push((f, &text[start..i]));
+            }
+            start = i;
+            cur = Some(pick);
+        }
+    }
+    if let Some(f) = cur {
+        out.push((f, &text[start..]));
+    }
+    out
+}
+
+/// A text string as a PDF UTF-16BE hex string.
+fn utf16_hex(s: &str) -> String {
+    std::iter::once(0xFEFFu16).chain(s.encode_utf16()).map(|u| format!("{u:04X}")).collect()
 }
 
 /// Larger logos are refused: they would bloat every invoice and cost a lot
@@ -130,7 +220,7 @@ fn jpeg_info(b: &[u8]) -> Option<(u32, u32, u8)> {
 }
 
 pub struct Doc {
-    fonts: [FontState; 2],
+    fonts: Vec<FontState>,
     pages: Vec<String>,
     image: Option<Image>,
 }
@@ -141,7 +231,16 @@ fn esc_color(c: [f32; 3]) -> String {
 
 impl Doc {
     pub fn new() -> Self {
-        Self { fonts: [FontState::new(REGULAR), FontState::new(BOLD)], pages: Vec::new(), image: None }
+        Self {
+            fonts: vec![
+                FontState::new(REGULAR, "Geist-Regular"),
+                FontState::new(BOLD, "Geist-SemiBold"),
+                FontState::new(SINHALA, "NotoSansSinhala-Regular"),
+                FontState::new(TAMIL, "NotoSansTamil-Regular"),
+            ],
+            pages: Vec::new(),
+            image: None,
+        }
     }
 
     pub fn set_image(&mut self, img: Image) {
@@ -157,14 +256,21 @@ impl Doc {
         self.pages.len()
     }
 
-    fn fs(&self, f: Face) -> &FontState {
-        &self.fonts[f as usize]
-    }
-
     /// Text width in points.
     pub fn width(&self, text: &str, f: Face, size: f32) -> f32 {
-        let fs = self.fs(f);
-        text.chars().filter(|c| !c.is_control()).map(|c| fs.glyph(c).1).sum::<f32>() * size / 1000.0
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        runs(&self.fonts, &clean, f as usize)
+            .into_iter()
+            .map(|(fi, run)| {
+                let fs = &self.fonts[fi];
+                if fi < 2 {
+                    run.chars().map(|c| fs.glyph(c).1).sum::<f32>() / 1000.0
+                } else {
+                    fs.shape(run).iter().map(|g| g.1).sum::<f32>() / fs.upem
+                }
+            })
+            .sum::<f32>()
+            * size
     }
 
     /// Draws text with its baseline at `y` (top-down coordinates).
@@ -173,15 +279,74 @@ impl Doc {
         if text.is_empty() {
             return;
         }
-        let mut hex = String::new();
-        let fs = &mut self.fonts[f as usize];
-        for c in text.chars().filter(|c| !c.is_control()) {
-            let (gid, adv, shown) = fs.glyph(c);
-            fs.used.entry(gid).or_insert((adv, shown));
-            let _ = write!(hex, "{gid:04X}");
+        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        let mut out = String::new();
+        let mut pen = x;
+        for (fi, run) in runs(&self.fonts, &clean, f as usize) {
+            let fs = &mut self.fonts[fi];
+            if fi < 2 {
+                // Geist: one glyph per character, widths from the font.
+                let mut hex = String::new();
+                let mut w = 0.0;
+                for c in run.chars() {
+                    let (gid, adv, shown) = fs.glyph(c);
+                    fs.used.entry(gid).or_insert((adv, shown.to_string()));
+                    let _ = write!(hex, "{gid:04X}");
+                    w += adv;
+                }
+                let _ = writeln!(out, "/F{} {size:.2} Tf 0 Tr 1 0 0 1 {pen:.2} {:.2} Tm <{hex}> Tj", fi + 1, H - y);
+                pen += w * size / 1000.0;
+                continue;
+            }
+            // Fallback script: shaped, each glyph placed where the shaper
+            // put it. The run carries its text as ActualText, so copying
+            // gives the characters typed, not the glyph order.
+            let glyphs = fs.shape(run);
+            let scale = size / fs.upem;
+            let _ = write!(out, "/Span << /ActualText <{}> >> BDC /F{} {size:.2} Tf ", utf16_hex(run), fi + 1);
+            // No bold cut of these fonts: thicken the outline instead.
+            if f == Face::Bold {
+                let _ = write!(out, "{} RG 2 Tr {:.3} w ", esc_color(color), size * 0.035);
+            } else {
+                out.push_str("0 Tr ");
+            }
+            let mut hex = String::new();
+            let mut next: Option<(f32, f32)> = None;
+            let mut x_units = 0.0;
+            for (k, (gid, xa, xo, yo, cl)) in glyphs.iter().enumerate() {
+                let gid16 = u16::try_from(*gid).unwrap_or(0);
+                let adv = fs.advance(*gid);
+                // The first glyph of a cluster stands for its text.
+                let end = glyphs.iter().skip(k + 1).map(|g| g.4).find(|c| c != cl).unwrap_or(run.len());
+                let first = k == 0 || glyphs[k - 1].4 != *cl;
+                let txt = if first { run.get(*cl..end.max(*cl)).unwrap_or("").to_owned() } else { String::new() };
+                let e = fs.used.entry(gid16).or_insert((adv * 1000.0 / fs.upem, String::new()));
+                if e.1.is_empty() && !txt.is_empty() && txt.chars().count() == 1 {
+                    e.1 = txt;
+                }
+                let gx = pen + (x_units + xo) * scale;
+                let gy = H - y + yo * scale;
+                if next.is_some_and(|(nx, ny)| (nx - gx).abs() < 0.005 && (ny - gy).abs() < 0.005) {
+                    let _ = write!(hex, "{gid16:04X}");
+                } else {
+                    if !hex.is_empty() {
+                        let _ = write!(out, "<{hex}> Tj ");
+                        hex.clear();
+                    }
+                    let _ = write!(out, "1 0 0 1 {gx:.3} {gy:.3} Tm ");
+                    let _ = write!(hex, "{gid16:04X}");
+                }
+                next = Some((gx + adv * scale, gy));
+                x_units += xa;
+            }
+            if !hex.is_empty() {
+                let _ = write!(out, "<{hex}> Tj ");
+            }
+            out.push_str("EMC
+");
+            pen += x_units * scale;
         }
-        let name = if f == Face::Regular { "F1" } else { "F2" };
-        let _ = writeln!(self.pages[page], "BT {} rg /{name} {size:.2} Tf {x:.2} {:.2} Td <{hex}> Tj ET", esc_color(color), H - y);
+        let _ = writeln!(self.pages[page], "BT {} rg {out}ET", esc_color(color));
     }
 
     /// Right-aligned text ending at `x`.
@@ -212,29 +377,40 @@ impl Doc {
 
     /// Breaks text into lines no wider than `max` points (keeps line breaks).
     pub fn wrap(&self, text: &str, f: Face, size: f32, max: f32) -> Vec<String> {
+        let space = self.width(" ", f, size);
         let mut out = Vec::new();
         for para in text.lines() {
             let mut line = String::new();
+            let mut lw = 0.0;
             for word in para.split(' ') {
-                let cand = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
-                if self.width(&cand, f, size) <= max || line.is_empty() {
-                    line = cand;
-                    // A single word wider than the line: cut it by characters.
-                    while self.width(&line, f, size) > max && line.chars().count() > 1 {
-                        let mut cut = String::new();
-                        for c in line.chars() {
-                            if self.width(&format!("{cut}{c}"), f, size) > max {
-                                break;
-                            }
-                            cut.push(c);
-                        }
-                        let rest: String = line.chars().skip(cut.chars().count().max(1)).collect();
-                        out.push(if cut.is_empty() { line.chars().take(1).collect() } else { cut });
-                        line = rest;
-                    }
+                let ww = self.width(word, f, size);
+                if line.is_empty() {
+                    (line, lw) = (word.to_owned(), ww);
+                } else if lw + space + ww <= max {
+                    line.push(' ');
+                    line.push_str(word);
+                    lw += space + ww;
                 } else {
                     out.push(std::mem::take(&mut line));
-                    line = word.to_owned();
+                    (line, lw) = (word.to_owned(), ww);
+                }
+                // A single word wider than the line: cut it by characters.
+                while lw > max && line.chars().count() > 1 {
+                    let (mut cut, mut cw) = (String::new(), 0.0);
+                    for c in line.chars() {
+                        let w = self.width(c.encode_utf8(&mut [0; 4]), f, size);
+                        if cw + w > max && !cut.is_empty() {
+                            break;
+                        }
+                        cut.push(c);
+                        cw += w;
+                    }
+                    line = line[cut.len()..].to_owned();
+                    out.push(cut);
+                    lw = self.width(&line, f, size);
+                    if line.is_empty() {
+                        break;
+                    }
                 }
             }
             out.push(line);
@@ -253,13 +429,14 @@ impl Doc {
             objs.len()
         };
 
-        let font_ids: Vec<usize> = self
+        let font_ids: Vec<(usize, usize)> = self
             .fonts
             .iter()
             .enumerate()
+            .filter(|(i, f)| *i < 2 || !f.used.is_empty())
             .map(|(i, f)| {
                 let file = add(stream(&format!("/Length1 {}", f.data.len()), f.data));
-                let base = if i == 0 { "Geist-Regular" } else { "Geist-SemiBold" };
+                let base = f.name;
                 let desc = add(
                     format!(
                         "<< /Type /FontDescriptor /FontName /{base} /Flags 32 /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 \
@@ -285,21 +462,23 @@ impl Doc {
                 let used: Vec<_> = f.used.iter().collect();
                 for chunk in used.chunks(100) {
                     let _ = writeln!(cmap, "{} beginbfchar", chunk.len());
-                    for (gid, (_, c)) in chunk {
-                        let mut u = [0u16; 2];
-                        let units: String = c.encode_utf16(&mut u).iter().map(|x| format!("{x:04X}")).collect();
+                    for (gid, (_, t)) in chunk {
+                        // Glyphs without their own text (parts of a
+                        // cluster) map to nothing; ActualText covers them.
+                        let units: String = if t.is_empty() { "200B".into() } else { t.encode_utf16().map(|x| format!("{x:04X}")).collect() };
                         let _ = writeln!(cmap, "<{gid:04X}> <{units}>");
                     }
                     let _ = writeln!(cmap, "endbfchar");
                 }
                 cmap.push_str("endcmap CMapName currentdict /CMap defineresource pop end end");
                 let tu = add(stream("", cmap.as_bytes()));
-                add(
+                let id = add(
                     format!(
                         "<< /Type /Font /Subtype /Type0 /BaseFont /{base} /Encoding /Identity-H /DescendantFonts [{cid} 0 R] /ToUnicode {tu} 0 R >>"
                     )
                     .into_bytes(),
-                )
+                );
+                (i, id)
             })
             .collect();
 
@@ -330,9 +509,8 @@ impl Doc {
         });
 
         let res = format!(
-            "<< /Font << /F1 {} 0 R /F2 {} 0 R >>{} >>",
-            font_ids[0],
-            font_ids[1],
+            "<< /Font << {}>>{} >>",
+            font_ids.iter().map(|(i, id)| format!("/F{} {id} 0 R ", i + 1)).collect::<String>(),
             image_id.map(|i| format!(" /XObject << /Im1 {i} 0 R >>")).unwrap_or_default()
         );
         let mut kids = Vec::new();
@@ -340,7 +518,7 @@ impl Doc {
             let c = add(stream("", content.as_bytes()));
             kids.push(add(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {W} {H}] /Resources {res} /Contents {c} 0 R >>").into_bytes()));
         }
-        let title_hex: String = std::iter::once(0xFEFFu16).chain(title.encode_utf16()).map(|u| format!("{u:04X}")).collect();
+        let title_hex = utf16_hex(title);
         let info = add(format!("<< /Title <{title_hex}> /Producer (Mr.Timer) /Creator (Mr.Timer) >>").into_bytes());
         objs[0] = b"<< /Type /Catalog /Pages 2 0 R >>".to_vec();
         objs[1] = format!(
@@ -421,9 +599,29 @@ mod tests {
     fn missing_glyphs_copy_as_question_marks() {
         let mut d = Doc::new();
         let p = d.add_page();
-        d.text(p, 10.0, 10.0, "ක?", Face::Regular, 10.0, [0.0; 3]);
+        d.text(p, 10.0, 10.0, "你?", Face::Regular, 10.0, [0.0; 3]);
         // One glyph ('?') used for both, mapped back to '?'.
         assert_eq!(d.fonts[0].used.len(), 1);
-        assert_eq!(d.fonts[0].used.values().next().unwrap().1, '?');
+        assert_eq!(d.fonts[0].used.values().next().unwrap().1, "?");
+    }
+
+    #[test]
+    fn sinhala_and_tamil_use_their_fonts() {
+        let mut d = Doc::new();
+        let p = d.add_page();
+        let text = "ශ්‍රී ලංකා Ltd · தமிழ் நாடு";
+        let r = runs(&d.fonts, text, 0);
+        assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![2, 0, 3]);
+        assert!(d.width(text, Face::Regular, 10.0) > 50.0);
+        d.text(p, 10.0, 20.0, text, Face::Bold, 12.0, [0.0; 3]);
+        // Shaping replaced characters with real glyphs, not '?'.
+        let q = d.fonts[2].glyph('?').0;
+        assert!(!d.fonts[2].used.is_empty() && !d.fonts[2].used.contains_key(&q));
+        assert!(!d.fonts[3].used.is_empty());
+        let pdf = d.finish("ශ්‍රී");
+        assert!(pdf.windows(23).any(|w| w == b"NotoSansSinhala-Regular"));
+        if let Ok(out) = std::env::var("MRTIMER_PDF_OUT") {
+            std::fs::write(out, &pdf).unwrap();
+        }
     }
 }

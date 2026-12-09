@@ -146,12 +146,16 @@ pub fn install_fonts(ctx: &egui::Context) {
     add("geist-mono", include_bytes!("../assets/fonts/GeistMono-Medium.ttf"));
     // Witsberry's wordmark face, cut down to basic Latin (12 KB).
     add("archivo-wb", include_bytes!("../assets/fonts/Archivo-Witsberry.ttf"));
+    // Sinhala and Tamil, shared with the PDF writer. System fonts cover the
+    // other scripts.
+    add("noto-sinhala", crate::pdf::SINHALA);
+    add("noto-tamil", crate::pdf::TAMIL);
     let fallback = system_fallback().map(|b| {
         defs.font_data.insert("fallback".into(), Arc::new(FontData::from_owned(b)));
         "fallback".to_string()
     });
     let fam = |main: &str| {
-        let mut v = vec![main.to_string()];
+        let mut v = vec![main.to_string(), "noto-sinhala".into(), "noto-tamil".into()];
         v.extend(fallback.clone());
         v
     };

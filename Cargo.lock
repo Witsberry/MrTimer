@@ -2034,6 +2034,7 @@ dependencies = [
  "eframe",
  "flate2",
  "getrandom 0.4.4",
+ "harfrust",
  "ksni",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

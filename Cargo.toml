@@ -23,10 +23,13 @@ open = "5.4"
 # Local database and .mrtimer backups. Bundled so every platform gets the same SQLite.
 rusqlite = { version = "0.43", features = ["bundled"] }
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "wayland"] }
-# PDF invoices. All three are already linked by egui/eframe, so they add
+# PDF invoices. All of these are already linked by egui/eframe, so they add
 # next to nothing: font metrics (skrifa), logo decoding (png), compression.
 skrifa = { version = "0.49", default-features = false, features = ["std"] }
 png = "0.18"
+# Shapes Sinhala and Tamil for PDFs (conjuncts, vowel signs). egui already
+# links the same version for on-screen text.
+harfrust = { version = "0.15", default-features = false, features = ["std"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 
 # zbus / x11rb / objc2 versions match what eframe already links, so the

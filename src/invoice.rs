@@ -372,14 +372,15 @@ mod tests {
         {
             let p = d.project_mut(&pid).unwrap();
             p.rate = 80.0;
-            p.client = "Acme Ltd".into();
-            p.bill_to = "1 Main St\nLondon".into();
+            p.client = "ශ්‍රී ලංකා ගුවන් සේවය".into();
+            p.bill_to = "1 Main St\nகொழும்பு 03".into();
         }
         d.prefs.invoice.business = "Studio Zoë".into();
         d.prefs.invoice.tax_rate = 20.0;
         let day = NaiveDate::from_ymd_opt(2026, 3, 2).unwrap();
         let t0 = model::local_ts(day, 9, 0);
         for (i, note) in ["Design", "Build", "Design"].iter().enumerate() {
+            let note = if i == 1 { &"Build · வலைத்தளம்" } else { note };
             d.start(Kind::Work, Some(pid.clone()), (*note).into(), t0 + i as i64 * 7200);
             d.stop(t0 + i as i64 * 7200 + 5400);
         }
@@ -403,7 +404,7 @@ mod tests {
         o.grouping = Grouping::Day;
         let (l, _, _) = lines(&d, &o);
         assert_eq!(l.len(), 1);
-        assert_eq!(l[0].desc, "Design; Build");
+        assert_eq!(l[0].desc, "Design; Build · வலைத்தளம்");
         d.prefs.invoice.address = "12 Harbour Road\nColombo 03, Sri Lanka".into();
         d.prefs.invoice.email = "hello@studio.example".into();
         d.prefs.invoice.payment = "Bank: Example Bank · Account 0012 3456 789 · SWIFT EXAMPLKX".into();
