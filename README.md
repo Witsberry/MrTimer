@@ -1,4 +1,9 @@
-<p align="center"><img src="assets/brand/mrtimer-logo-on-light.svg" alt="Mr.Timer" height="56"></p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/mrtimer-logo.svg">
+    <img src="assets/brand/mrtimer-logo-on-light.svg" alt="Mr.Timer" height="56">
+  </picture>
+</p>
 
 # Mr.Timer
 
@@ -6,6 +11,33 @@
 
 A fast, local-first time tracker. One small native binary for Linux, Windows and macOS.
 Your data lives in a JSON file on your machine, and optionally syncs through **your own** Google Drive.
+
+![Mr.Timer: today's timeline, figures and entries](docs/screenshots/today.png)
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/timesheet.png" alt="Timesheet"><br><b>Timesheet</b>: project × day grid with daily bars against your target. Click an empty cell to log time.</td>
+    <td width="50%"><img src="docs/screenshots/log-time.png" alt="Log time"><br><b>Log time on any day</b>: calendar picker, start and end, or just a duration.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/projects.png" alt="Projects"><br><b>Projects</b>: clients, hourly rates, open and paid amounts.</td>
+    <td><img src="docs/screenshots/project.png" alt="Project detail"><br><b>Project detail</b>: entries by month, mark a month paid.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/calendar.png" alt="Calendar"><br><b>Calendar</b>: leave, half days, sick days and public holidays against your allowance.</td>
+    <td><img src="docs/screenshots/reports.png" alt="Reports"><br><b>Reports</b>: totals, balance and per-project breakdown; export CSV, Excel or PDF.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/settings.png" alt="Settings"><br><b>Settings</b>: weekly schedule, automation, forgotten timers, sync.</td>
+    <td><img src="docs/screenshots/today-light.png" alt="Light theme"><br><b>Light theme</b>.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/splash.png" alt="Splash"><br><b>Opening</b>: the dial sweeps round as the app starts.</td>
+    <td><img src="docs/screenshots/about.png" alt="About"><br><b>About</b>: made by Witsberry.</td>
+  </tr>
+</table>
 
 ## Features
 
