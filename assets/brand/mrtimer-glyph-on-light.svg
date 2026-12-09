@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512" role="img" aria-label="Mr.Timer">
+  <defs><linearGradient id="arc" x1="20" y1="20" x2="80" y2="85" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#FF8A4C"/><stop offset="1" stop-color="#FF4D2E"/></linearGradient></defs>
+  <rect x="44" y="13" width="12" height="6.5" rx="2.4" fill="#0F1115"/>
+  <rect x="47.6" y="18" width="4.8" height="9" fill="#0F1115"/>
+  <path d="M71.2 29.6 l4.6 -4.6" stroke="#0F1115" stroke-width="5" stroke-linecap="round"/>
+  <circle cx="50.0" cy="55.0" r="26.5" fill="none" stroke="#D9DAD5" stroke-width="8.0"/>
+  <path d="M50.00 28.50 A26.5 26.5 0 1 1 27.05 41.75" fill="none" stroke="url(#arc)" stroke-width="8.0" stroke-linecap="round"/>
+  <path d="M50.0 55.0 L37.44 47.75" stroke="#0F1115" stroke-width="5.2" stroke-linecap="round"/>
+  <circle cx="50.0" cy="55.0" r="4.6" fill="#0F1115"/>
+  <circle cx="27.05" cy="41.75" r="5.6" fill="#0F1115" stroke="#0F1115" stroke-width="2.2"/>
+</svg>
