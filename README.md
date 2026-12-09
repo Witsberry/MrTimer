@@ -129,6 +129,15 @@ Push a tag like `v0.2.0`: CI builds all four targets and publishes a GitHub rele
 update checks in the app. macOS targets also get `mrtimer-<target>.app.zip`, a `Mr.Timer.app` bundle
 with the icon, ready for Applications.
 
+## Updates and crash reports
+
+- **Updates**: Mr.Timer checks GitHub Releases once a day (also while it sits in the tray) and offers the new
+  version in the sidebar. Install downloads it, refuses it unless the published SHA-256 matches, swaps the
+  binary in place and restarts. Turn the daily check off, or check now, in Settings.
+- **Crash reports**: if the app ever crashes it writes `crash.txt` (version, platform, error and code location,
+  none of your time data) to the data folder. On the next start the sidebar offers **Report on GitHub**, which
+  opens a pre-filled issue for you to read and send. Nothing is uploaded on its own.
+
 ## App icon and launcher
 
 - **Windows**: the icon is built into `mrtimer.exe`, so Explorer, the taskbar and shortcuts show it.

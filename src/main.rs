@@ -4,6 +4,7 @@
 mod activity;
 mod app;
 mod brand;
+mod crash;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod cli;
@@ -31,6 +32,9 @@ fn main() -> eframe::Result {
     // TLS for Drive sync, holidays and updates.
     #[allow(deprecated)] // ring provider: no post-quantum key exchange, but no C toolchain or big binary
     let _ = rustls::crypto::ring::default_provider().install_default();
+    crash::install();
+    // Remember our own path before anything (an update) can rename it.
+    let _ = updates::exe();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = cli::run(&args) {
         std::process::exit(code);

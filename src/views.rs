@@ -363,7 +363,7 @@ impl App {
         ui.horizontal(|ui| {
             header(
                 ui,
-                &format!("Week {}", ws.iso_week().week()),
+                &format!("Week {}", (ws + chrono::Duration::days(1)).iso_week().week()),
                 &format!("{} – {}", ws.format("%-d %b"), days[6].format("%-d %b %Y")),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -759,7 +759,8 @@ impl App {
                     ui.label(RichText::new(m.format("%B %Y").to_string()).font(theme::fm(15.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if pr.rate > 0.0 && open_amt > 0.0 && w::button(ui, w::Kind::Subtle, Some(Icon::Check), "Mark month paid").clicked() {
-                            for e in &list {
+                            // The running entry is still growing: leave it open.
+                            for e in list.iter().filter(|e| e.end.is_some()) {
                                 if let Some(x) = self.data.entry_mut(&e.id) {
                                     x.paid = true;
                                     x.updated = model::now_ms();
@@ -1225,10 +1226,9 @@ impl App {
             Ok(b) => {
                 let before = self.data.live_entries().count();
                 let projects_before = self.data.live_projects().count();
-                self.data.merge(&b);
-                self.data.normalize();
+                let back = self.data.restore_from(&b);
                 self.touch();
-                let added = self.data.live_entries().count().saturating_sub(before);
+                let added = self.data.live_entries().count().saturating_sub(before).max(back);
                 let new_p = self.data.live_projects().count().saturating_sub(projects_before);
                 let mut msg = format!("Restored backup: {added} new entries");
                 if new_p > 0 {

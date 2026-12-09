@@ -50,6 +50,20 @@ pub struct EntryEdit {
     pub note: String,
     pub paid: bool,
     pub err: String,
+    /// What the form showed when opened, and the exact stored times, so a
+    /// save that does not touch the times keeps them to the second (and
+    /// keeps entries longer than a day intact).
+    pub orig: Option<EntryOrig>,
+}
+
+#[derive(Clone)]
+pub struct EntryOrig {
+    pub date: NaiveDate,
+    pub start_txt: String,
+    pub end_txt: String,
+    pub dur_txt: String,
+    pub start: i64,
+    pub end: Option<i64>,
 }
 
 pub struct ProjectEdit {
@@ -130,6 +144,8 @@ pub struct App {
     pub update: Option<crate::updates::Release>,
     pub update_busy: bool,
     pub update_installed: bool,
+    /// Report from a crash in the previous run, offered once.
+    crash_report: Option<String>,
     upd_tx: Sender<UpdMsg>,
     upd_rx: Receiver<UpdMsg>,
     /// Opening animation start; None once it has played.
@@ -228,6 +244,7 @@ impl App {
             lock_resume: None,
             update: None,
             update_busy: false,
+            crash_report: crate::crash::take_last(),
             update_installed: false,
             upd_tx,
             upd_rx,
@@ -248,8 +265,8 @@ impl App {
         // Timer left running while the app was closed?
         if app.settings.forgotten_enabled
             && let Some(e) = app.data.running() {
-                let gap = now_s() - app.settings.last_seen;
                 let last_seen = app.settings.last_seen.max(e.start);
+                let gap = now_s() - last_seen;
                 if app.settings.last_seen > 0 && gap > app.settings.forgotten_after_min as i64 * 60 {
                     app.forgotten = Some(Forgotten {
                         entry: e.id.clone(),
@@ -450,6 +467,14 @@ impl App {
             && Instant::now() >= due {
                 self.start_sync(ctx);
             }
+        // Daily update check also while the app stays open for days in the tray.
+        if self.settings.check_updates
+            && self.update.is_none()
+            && crate::updates::repo().is_some()
+            && now_s() - self.settings.last_update_check > 86400
+        {
+            self.check_updates(ctx, false);
+        }
         if self.settings.auto_sync && self.drive_connected() && self.last_periodic_sync.elapsed().as_secs() > 600 {
             self.start_sync(ctx);
         }
@@ -527,14 +552,27 @@ impl App {
                 (end - Duration::hours(1), end)
             }
         };
+        // Just after midnight the hour before is yesterday.
+        let day = if s > e && from.is_none() { day.pred_opt().unwrap_or(day) } else { day };
+        let start = self.fmt_time(s.with_second(0).unwrap());
+        let end = self.fmt_time(e.with_second(0).unwrap());
+        let dur = timefmt::hm((e - s).num_seconds().rem_euclid(86400));
         self.edit = Some(EntryEdit {
+            orig: Some(EntryOrig {
+                date: day,
+                start_txt: start.clone(),
+                end_txt: end.clone(),
+                dur_txt: dur.clone(),
+                start: i64::MIN,
+                end: None,
+            }),
             id: None,
             kind: Kind::Work,
             project: self.settings.last_project.clone(),
             date: day,
-            start: self.fmt_time(s.with_second(0).unwrap()),
-            end: self.fmt_time(e.with_second(0).unwrap()),
-            dur: timefmt::hm((e - s).num_seconds().rem_euclid(86400)),
+            start,
+            end,
+            dur,
             running: false,
             note: String::new(),
             paid: false,
@@ -545,14 +583,25 @@ impl App {
     pub fn open_edit_entry(&mut self, id: &str) {
         let Some(e) = self.data.live_entries().find(|e| e.id == id).cloned() else { return };
         let s = model::to_local(e.start);
+        let start = self.fmt_time(s.time());
+        let end = e.end.map(|x| self.fmt_time(model::to_local(x).time())).unwrap_or_default();
+        let dur = e.end.map(|x| timefmt::hm(x - e.start)).unwrap_or_default();
         self.edit = Some(EntryEdit {
+            orig: Some(EntryOrig {
+                date: s.date_naive(),
+                start_txt: start.clone(),
+                end_txt: end.clone(),
+                dur_txt: dur.clone(),
+                start: e.start,
+                end: e.end,
+            }),
             id: Some(e.id.clone()),
             kind: e.kind,
             project: e.project.clone(),
             date: s.date_naive(),
-            start: self.fmt_time(s.time()),
-            end: e.end.map(|x| self.fmt_time(model::to_local(x).time())).unwrap_or_default(),
-            dur: e.end.map(|x| timefmt::hm(x - e.start)).unwrap_or_default(),
+            start,
+            end,
+            dur,
             running: e.end.is_none(),
             note: e.note.clone(),
             paid: e.paid,
@@ -1164,6 +1213,34 @@ impl App {
 
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(14.0);
+            if let Some(report) = self.crash_report.clone() {
+                let mut done = false;
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    if ui.add(egui::Label::new(RichText::new("Dismiss").font(theme::f(12.0)).color(p.faint)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        done = true;
+                    }
+                    ui.add_space(10.0);
+                    if let Some(url) = crate::crash::issue_url(&report)
+                        && ui
+                            .add(egui::Label::new(RichText::new("Report on GitHub").font(theme::fm(12.5)).color(p.accent)).sense(egui::Sense::click()))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text("Opens a pre-filled issue in your browser. You see everything before sending it.")
+                            .clicked()
+                    {
+                        let _ = open::that_detached(url);
+                        done = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Mr.Timer crashed last time.").font(theme::f(12.0)).color(p.warn));
+                });
+                ui.add_space(6.0);
+                if done {
+                    self.crash_report = None;
+                }
+            }
             if let Some(rel) = &self.update {
                 let txt = if self.update_installed { "Restart to update".to_owned() } else { format!("Update {} available", rel.version) };
                 let r = ui.add(egui::Label::new(RichText::new(txt).font(theme::fm(12.5)).color(p.good)).sense(egui::Sense::click()));
@@ -1407,18 +1484,39 @@ impl App {
     }
 
     fn apply_entry_edit(&mut self, ed: &EntryEdit) -> Result<(), String> {
-        let s = timefmt::parse_time(&ed.start).ok_or("Start time not understood")?;
-        let start = model::local_ts(ed.date, s.hour(), s.minute());
+        let o = ed.orig.as_ref();
+        let start_same = o.is_some_and(|o| o.date == ed.date && o.start_txt == ed.start && o.start != i64::MIN);
+        let end_typed = o.is_none_or(|o| o.end_txt != ed.end);
+        let dur_typed = o.is_some_and(|o| o.dur_txt != ed.dur) && !ed.dur.trim().is_empty();
+        let start = match o {
+            Some(o) if start_same => o.start,
+            _ => {
+                let s = timefmt::parse_time(&ed.start).ok_or("Start time not understood")?;
+                model::local_ts(ed.date, s.hour(), s.minute())
+            }
+        };
         let end = if ed.running {
-            None
+            // The floating timer may have stopped it while this form was open.
+            ed.id.as_ref().and_then(|id| self.data.live_entries().find(|e| &e.id == id)).and_then(|e| e.end)
+        } else if dur_typed && (!end_typed || timefmt::parse_duration(&ed.dur).is_some_and(|d| d >= 86400)) {
+            // Duration typed: it decides the end, even past midnight or a day.
+            let d = timefmt::parse_duration(&ed.dur).ok_or("Duration not understood")?;
+            Some(start + d)
+        } else if let Some(o) = o.filter(|o| start_same && !end_typed && o.end.is_some()) {
+            o.end
         } else {
             let e = timefmt::parse_time(&ed.end).ok_or("End time not understood")?;
             let mut end = model::local_ts(ed.date, e.hour(), e.minute());
-            if end <= start {
-                end += 86400;
+            if end < start {
+                // Crossed midnight. Rebuild on the next day so DST nights stay right.
+                end = model::local_ts(ed.date + Duration::days(1), e.hour(), e.minute());
             }
             Some(end)
         };
+        if let Some(end) = end
+            && end <= start {
+                return Err("End must be after start".into());
+            }
         if ed.running && start > now_s() {
             return Err("A running timer cannot start in the future".into());
         }
