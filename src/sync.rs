@@ -490,7 +490,13 @@ pub fn sync(mut auth: DriveAuth, local: Data) -> Result<(Data, DriveAuth), Strin
     if !auth.scope.is_empty() && !auth.scope.contains(FILE_SCOPE) {
         return Err(format!("{AUTH_EXPIRED}Reconnect Google Drive to let Mr.Timer use its Drive folder"));
     }
-    auth.folder_id = ensure_folder(&auth, &auth.folder_id, FOLDER, None)?;
+    let folder = ensure_folder(&auth, &auth.folder_id, FOLDER, None)?;
+    if folder != auth.folder_id {
+        // A new or different folder (say the old one was deleted): its
+        // Backups folder has nothing in it yet, so back up today again.
+        auth.backup_day.clear();
+        auth.folder_id = folder;
+    }
 
     // Find the shared copy.
     let mut id = if alive(&auth, &auth.sync_id)? { Some(auth.sync_id.clone()) } else { None };
